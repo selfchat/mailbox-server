@@ -186,6 +186,34 @@ pub async fn handle(node: &Node, remote: &str, req: NodeRequest) -> NodeResponse
                 }
                 NodeResponse::KeyPackages { key_packages: node.claim_key_packages(&identity).await? }
             }
+            NodeRequest::PutBlob { cert, id, offset, data, total } => {
+                check_cert(&cert, remote)?;
+                let owner = node.authorize(&cert).await?;
+                let bytes = part_bytes(&data)?;
+                node.put_blob_part(&owner, &id, offset, &bytes, total).await?;
+                NodeResponse::Ok
+            }
+            NodeRequest::GetBlob { id, offset } => {
+                let (data, total) = node.read_blob(&id, offset, node::PART_BYTES).await?;
+                NodeResponse::Part { data: selfchat_proto::dm::encode_bytes(&data), total, updated_at: None }
+            }
+            NodeRequest::PutBackup { cert, offset, data, total } => {
+                check_cert(&cert, remote)?;
+                let owner = node.authorize(&cert).await?;
+                let bytes = part_bytes(&data)?;
+                node.put_backup_part(&owner, offset, &bytes, total).await?;
+                NodeResponse::Ok
+            }
+            NodeRequest::GetBackup { cert, offset } => {
+                check_cert(&cert, remote)?;
+                let owner = node.authorize(&cert).await?;
+                let (data, info) = node.read_backup(&owner, offset, node::PART_BYTES).await?;
+                NodeResponse::Part {
+                    data: selfchat_proto::dm::encode_bytes(&data),
+                    total: info.size,
+                    updated_at: Some(info.updated_at),
+                }
+            }
         })
     }
     .await;
@@ -196,4 +224,13 @@ pub async fn handle(node: &Node, remote: &str, req: NodeRequest) -> NodeResponse
         }
         NodeResponse::Error { message: e.to_string(), retry }
     })
+}
+
+/// A part's bytes, at most [`node::PART_BYTES`].
+fn part_bytes(data: &str) -> Result<Vec<u8>, NodeError> {
+    let bytes = selfchat_proto::dm::decode_bytes(data)?;
+    if bytes.len() > node::PART_BYTES {
+        return Err(NodeError::TooLarge);
+    }
+    Ok(bytes)
 }

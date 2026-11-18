@@ -48,6 +48,9 @@ pub enum NodeError {
     TooLarge,
     #[error("The file didn't match its hash, so it was rejected.")]
     HashMismatch,
+    /// A part arrived out of order; the node has this many bytes.
+    #[error("Send the upload from byte {0}.")]
+    BadUpload(u64),
     #[error("{0}")]
     Proto(#[from] selfchat_proto::Error),
     #[error("Database error: {0}")]
@@ -429,6 +432,84 @@ impl Node {
         Ok((self.blob_path(hash), row.get::<i64, _>(0) as u64))
     }
 
+    fn upload_path(&self, name: &str) -> PathBuf {
+        self.inner.cfg.data_dir.join("uploads").join(format!("{name}.part"))
+    }
+
+    /// Appends `data` at `offset` to an upload in progress. Returns the path
+    /// once all `total` bytes are there.
+    async fn upload_part(&self, name: &str, offset: u64, data: &[u8], total: u64) -> Result<Option<PathBuf>> {
+        use tokio::io::AsyncWriteExt as _;
+        let path = self.upload_path(name);
+        tokio::fs::create_dir_all(path.parent().expect("has parent")).await?;
+        let have = match tokio::fs::metadata(&path).await {
+            Ok(m) if offset > 0 => m.len(),
+            _ => 0,
+        };
+        if offset != have || offset + data.len() as u64 > total {
+            return Err(NodeError::BadUpload(have));
+        }
+        let mut f = tokio::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(offset == 0)
+            .append(offset > 0)
+            .open(&path)
+            .await?;
+        f.write_all(data).await?;
+        f.flush().await?;
+        Ok((offset + data.len() as u64 == total).then_some(path))
+    }
+
+    /// Stores part of a file for `owner`. The file is kept once complete and
+    /// it hashes to `hash`. True when done.
+    pub async fn put_blob_part(&self, owner: &str, hash: &str, offset: u64, data: &[u8], total: u64) -> Result<bool> {
+        if !valid_hash(hash) {
+            return Err(NodeError::NotFound);
+        }
+        if total > self.inner.cfg.max_blob_bytes {
+            return Err(NodeError::TooLarge);
+        }
+        let Some(part) = self.upload_part(&format!("blob-{hash}"), offset, data, total).await? else {
+            return Ok(false);
+        };
+        let mut writer = self.blob_writer(owner, hash).await?;
+        let bytes = tokio::fs::read(&part).await?;
+        let result = async {
+            writer.write(&bytes).await?;
+            writer.finish().await
+        }
+        .await;
+        remove_if_exists(&part).await?;
+        result.map(|_| true)
+    }
+
+    /// Up to `max` bytes of a stored file from `offset`, and its size.
+    pub async fn read_blob(&self, hash: &str, offset: u64, max: usize) -> Result<(Vec<u8>, u64)> {
+        let (path, size) = self.blob(hash).await?;
+        Ok((read_at(&path, offset, max).await?, size))
+    }
+
+    /// Stores part of the owner's backup; replaces the old one once complete.
+    pub async fn put_backup_part(&self, identity: &str, offset: u64, data: &[u8], total: u64) -> Result<Option<BackupInfo>> {
+        if total > self.inner.cfg.max_backup_bytes {
+            return Err(NodeError::TooLarge);
+        }
+        let Some(part) = self.upload_part(&format!("backup-{identity}"), offset, data, total).await? else {
+            return Ok(None);
+        };
+        let bytes = tokio::fs::read(&part).await?;
+        let info = self.put_backup(identity, &bytes).await;
+        remove_if_exists(&part).await?;
+        info.map(Some)
+    }
+
+    /// Up to `max` bytes of the owner's backup from `offset`, with its info.
+    pub async fn read_backup(&self, identity: &str, offset: u64, max: usize) -> Result<(Vec<u8>, BackupInfo)> {
+        let (path, info) = self.backup(identity).await?;
+        Ok((read_at(&path, offset, max).await?, info))
+    }
+
     // Backups ------------------------------------------------------------------
 
     fn backup_path(&self, identity: &str) -> PathBuf {
@@ -581,4 +662,14 @@ impl BlobWriter {
         drop(self.file);
         let _ = remove_if_exists(&self.tmp).await;
     }
+}
+
+/// Up to `max` bytes of a file from `offset`.
+async fn read_at(path: &std::path::Path, offset: u64, max: usize) -> Result<Vec<u8>> {
+    use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _};
+    let mut f = tokio::fs::File::open(path).await?;
+    f.seek(std::io::SeekFrom::Start(offset)).await?;
+    let mut buf = Vec::with_capacity(max.min(1 << 20));
+    f.take(max as u64).read_to_end(&mut buf).await?;
+    Ok(buf)
 }

@@ -92,3 +92,60 @@ async fn pair_deposit_fetch_and_key_packages() {
 
     endpoint.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn files_and_backups_in_parts() {
+    use selfchat_proto::dm::{decode_bytes, encode_bytes};
+    use selfchat_proto::node::PART_BYTES;
+    let dir = tempfile::tempdir().unwrap();
+    let node = Node::open(NodeConfig::new(dir.path())).await.unwrap();
+    let cfg = IrohConfig { relays: false, dht: false, mdns: false, localhost_only: true };
+    let endpoint = NodeEndpoint::start(node.clone(), cfg).await.unwrap();
+    let addr = endpoint.addr();
+    let me = RecoveryWords::generate();
+    let laptop = Client::new(&me, addr.clone()).await;
+    let code = node.new_pairing_code().await.unwrap();
+    assert!(matches!(laptop.ask(&NodeRequest::Pair { code, cert: laptop.cert.clone() }).await, NodeResponse::Paired { .. }));
+
+    // A file bigger than one part, uploaded in order, fetched by anyone.
+    let file: Vec<u8> = (0..(PART_BYTES * 2 + 1234)).map(|i| (i % 253) as u8).collect();
+    let id = blake3::hash(&file).to_hex().to_string();
+    let stranger = Client::new(&RecoveryWords::generate(), addr.clone()).await;
+    let put = |offset: usize, end: usize, cert: &DeviceCert| NodeRequest::PutBlob {
+        cert: cert.clone(),
+        id: id.clone(),
+        offset: offset as u64,
+        data: encode_bytes(&file[offset..end]),
+        total: file.len() as u64,
+    };
+    assert!(matches!(stranger.ask(&put(0, PART_BYTES, &stranger.cert)).await, NodeResponse::Error { .. }), "only owners store files");
+    assert!(matches!(laptop.ask(&put(PART_BYTES, PART_BYTES * 2, &laptop.cert)).await, NodeResponse::Error { .. }), "parts go in order");
+    let mut offset = 0;
+    while offset < file.len() {
+        let end = (offset + PART_BYTES).min(file.len());
+        assert_eq!(laptop.ask(&put(offset, end, &laptop.cert)).await, NodeResponse::Ok);
+        offset = end;
+    }
+    let mut got = Vec::new();
+    while got.len() < file.len() {
+        let NodeResponse::Part { data, total, .. } = stranger.ask(&NodeRequest::GetBlob { id: id.clone(), offset: got.len() as u64 }).await else {
+            panic!("expected a part");
+        };
+        assert_eq!(total, file.len() as u64);
+        got.extend(decode_bytes(&data).unwrap());
+    }
+    assert_eq!(got, file);
+
+    // A backup: only devices of the owner get it, including a brand-new one.
+    let backup = b"sealed backup bytes".to_vec();
+    let put = NodeRequest::PutBackup { cert: laptop.cert.clone(), offset: 0, data: encode_bytes(&backup), total: backup.len() as u64 };
+    assert_eq!(laptop.ask(&put).await, NodeResponse::Ok);
+    assert!(matches!(stranger.ask(&NodeRequest::GetBackup { cert: stranger.cert.clone(), offset: 0 }).await, NodeResponse::Error { .. }));
+    let new_phone = Client::new(&me, addr.clone()).await;
+    let NodeResponse::Part { data, total, updated_at } = new_phone.ask(&NodeRequest::GetBackup { cert: new_phone.cert.clone(), offset: 0 }).await else {
+        panic!("expected the backup");
+    };
+    assert_eq!((decode_bytes(&data).unwrap(), total), (backup.clone(), backup.len() as u64));
+    assert!(updated_at.is_some());
+    endpoint.shutdown().await;
+}

@@ -240,7 +240,15 @@ pub struct Attachment {
     pub width: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub height: Option<u32>,
+    /// A small preview (a `data:image/...` URL of at most
+    /// [`MAX_THUMB_BYTES`]): a blurred placeholder for a picture, the first
+    /// frame of a video.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thumb: Option<String>,
 }
+
+/// Largest preview in an [`Attachment`].
+pub const MAX_THUMB_BYTES: usize = 24 * 1024;
 
 /// A link preview, made by the sender so readers don't contact the site.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
