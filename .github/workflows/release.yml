@@ -3,6 +3,12 @@ name: Release
 on:
   push:
     tags: ["v*"]
+  # Re-publish the API types for an existing tag.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to publish, e.g. v0.1.0"
+        required: true
 
 permissions:
   contents: write
@@ -12,8 +18,12 @@ jobs:
   api-types:
     name: Publish @selfchat/server-api
     runs-on: ubuntu-latest
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -21,7 +31,7 @@ jobs:
           scope: "@selfchat"
       - name: Set the package version from the tag
         working-directory: packages/server-api
-        run: npm version --no-git-tag-version "${GITHUB_REF_NAME#v}"
+        run: npm version --no-git-tag-version --allow-same-version "${TAG#v}"
       - run: npm publish
         working-directory: packages/server-api
         env:
@@ -29,6 +39,7 @@ jobs:
 
   release:
     name: GitHub release
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
