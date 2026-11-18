@@ -42,6 +42,10 @@ pub enum Request {
     /// "I'm online." Sent to friends' devices on start, so anything queued
     /// for this device goes out straight away.
     Ping { from: DeviceCert },
+    /// "This is my status now." Sent straight to friends' devices when it
+    /// changes and every few minutes; never stored or relayed, so a friend
+    /// you haven't heard from lately counts as offline.
+    Presence { from: DeviceCert, presence: Presence },
     /// "Send me a key package so I can add you to a chat."
     KeyPackage { from: DeviceCert },
     /// "You've been added to a chat." Carries the MLS Welcome, which
@@ -56,7 +60,11 @@ pub enum Request {
 impl Request {
     pub fn from(&self) -> &DeviceCert {
         match self {
-            Self::Ping { from } | Self::KeyPackage { from } | Self::Welcome { from, .. } | Self::Mls { from, .. } => from,
+            Self::Ping { from }
+            | Self::Presence { from, .. }
+            | Self::KeyPackage { from }
+            | Self::Welcome { from, .. }
+            | Self::Mls { from, .. } => from,
         }
     }
 }
@@ -97,6 +105,27 @@ pub struct MemberInfo {
     pub identity: String,
     pub name: String,
     pub color: String,
+}
+
+/// What friends see next to your name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PresenceState {
+    Online,
+    Away,
+    /// Do not disturb.
+    Busy,
+    /// Sent when you go invisible or close the app.
+    Offline,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Presence {
+    pub state: PresenceState,
+    /// How long friends should trust this before treating you as offline,
+    /// in seconds. Refreshed well before it runs out.
+    pub ttl: u32,
 }
 
 /// The plaintext of an MLS application message.
@@ -164,6 +193,15 @@ mod tests {
         let back: Request = decode_frame_body(&frame[4..]).unwrap();
         assert_eq!(back, req);
         assert!(frame_len(((MAX_FRAME + 1) as u32).to_be_bytes()).is_err());
+    }
+
+    #[test]
+    fn presence_round_trips() {
+        let cert = RecoveryWords::generate().identity().certify(&DeviceKey::generate(), 1);
+        let req = Request::Presence { from: cert, presence: Presence { state: PresenceState::Busy, ttl: 360 } };
+        let json = serde_json::to_string(&req).unwrap();
+        assert!(json.contains(r#""type":"presence""#) && json.contains(r#""state":"busy""#));
+        assert_eq!(serde_json::from_str::<Request>(&json).unwrap(), req);
     }
 
     #[test]
