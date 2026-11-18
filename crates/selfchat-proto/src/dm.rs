@@ -109,6 +109,26 @@ pub struct ChatInfo {
     pub kind: ChatKind,
     pub title: Option<String>,
     pub members: Vec<MemberInfo>,
+    /// Groups: who started it. The owner may do everything, and is the only
+    /// one who changes [`Self::grants`]. Older apps leave it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    /// Groups: what members other than the owner may do. Anyone not listed
+    /// may only talk. Apps check every change against this and ignore ones
+    /// the sender wasn't allowed to make.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub grants: Vec<Grant>,
+}
+
+/// What one member of a group may do besides talking.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Grant {
+    pub identity: String,
+    pub add_people: bool,
+    pub remove_people: bool,
+    /// Change the group's name.
+    pub edit_group: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -354,5 +374,18 @@ mod rich_tests {
     fn unknown_kinds_are_ignored() {
         let m: AppMessage = serde_json::from_str(r#"{"t":"somethingNew","x":1}"#).unwrap();
         assert_eq!(m, AppMessage::Unknown);
+    }
+}
+
+#[cfg(test)]
+mod group_tests {
+    use super::*;
+
+    #[test]
+    fn chat_info_without_owner_stays_compatible() {
+        let old = r#"{"id":"c","kind":"group","title":"Pals","members":[]}"#;
+        let info: ChatInfo = serde_json::from_str(old).unwrap();
+        assert!(info.owner.is_none() && info.grants.is_empty());
+        assert_eq!(serde_json::to_string(&info).unwrap(), old);
     }
 }
