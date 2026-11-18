@@ -1,0 +1,55 @@
+# Working on selfchat as an AI agent
+
+Rules for AI coding agents in **selfchat/app** and **selfchat/server**. They
+add to [CONTRIBUTING.md](CONTRIBUTING.md), which applies to everyone; where
+the two differ, this file wins for agents.
+
+## Pull requests
+
+- **One pull request per request.** When you're asked for several things at
+  once, put them all on one branch and open one pull request, with one
+  commit per change. Don't open a pull request per feature.
+- Name the branch after the request as a whole, in lowercase with hyphens.
+- Write each commit message for someone reading `git log` later: what
+  changed and why.
+- The pull request description lists every change, how it was tested, and
+  what's left out. Close issues with `Closes #12`, one per line.
+- Merge only when CI passes, with a squash merge. Fix failures on the branch.
+- Exception: a `selfchat-proto` change needs its own selfchat/server pull
+  request first, then a tag. The app's pull request then pins that tag (see
+  CONTRIBUTING.md). Never merge a path dependency.
+
+## Releases (selfchat/app)
+
+- Merging a pull request into `main` publishes a release. Don't run
+  `pnpm release` after merging, and don't open several pull requests for
+  one request: each merge is its own release.
+- Every pull request description needs a `## Release notes` section:
+  short bullets for people who use the app, in plain words, no internal
+  names. For example: "- You can set a profile picture in Settings".
+- Label the pull request `release:minor` for a big step, or `no-release`
+  for changes users won't notice (docs, CI).
+
+## Safety
+
+- Never install or uninstall selfchat builds on a machine where someone uses
+  selfchat for real. Installs share one folder, so a test install replaces
+  theirs. Test with `cargo test`, dev builds, or on CI.
+- Never delete a real app's data folder or its OS key-store entry.
+- Keep secrets out of the repositories, logs and pull requests. Signing keys
+  and deploy keys live in GitHub secrets.
+
+## Writing
+
+- Plain words in the app, commits, pull requests, issues and release notes.
+- Don't name other products. Describe the behaviour instead.
+
+## Checks before you push
+
+- selfchat/app: `cargo test --workspace`, `cargo clippy --workspace
+  --all-targets`, `pnpm typecheck`. After changing Tauri commands or shared
+  types, run `pnpm bindings` and commit `src/app/core/bindings.ts`.
+- selfchat/server: `cargo test --workspace`, `cargo clippy --workspace
+  --all-targets`.
+- On Windows, building OpenSSL needs Strawberry Perl:
+  `OPENSSL_SRC_PERL=C:/Strawberry/perl/bin/perl.exe`.
