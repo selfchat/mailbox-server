@@ -13,6 +13,8 @@
 
 #[cfg(feature = "http")]
 pub mod http;
+#[cfg(feature = "iroh")]
+pub mod iroh_api;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -202,6 +204,98 @@ impl Node {
         let mut conn = self.db().acquire().await?;
         upsert_device(&mut conn, cert, now_ms()).await?;
         Ok(cert.identity.clone())
+    }
+
+    // Key packages -----------------------------------------------------------
+
+    /// Replaces this device's stock of key packages.
+    pub async fn put_key_packages(&self, cert: &DeviceCert, key_packages: &[String]) -> Result<()> {
+        self.authorize(cert).await?;
+        if key_packages.len() > selfchat_proto::node::KEY_PACKAGE_STOCK * 2 || key_packages.iter().any(|k| k.len() > 8 * 1024) {
+            return Err(NodeError::TooLarge);
+        }
+        let mut tx = self.db().begin().await?;
+        sqlx::query("DELETE FROM key_packages WHERE device = ?")
+            .bind(&cert.device)
+            .execute(&mut *tx)
+            .await?;
+        for kp in key_packages {
+            sqlx::query("INSERT INTO key_packages (device, identity, key_package, added_at) VALUES (?, ?, ?, ?)")
+                .bind(&cert.device)
+                .bind(&cert.identity)
+                .bind(kp)
+                .bind(now_ms())
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Hands out one key package per device of `identity`, each only once.
+    pub async fn claim_key_packages(&self, identity: &str) -> Result<Vec<String>> {
+        let mut tx = self.db().begin().await?;
+        let rows = sqlx::query(
+            "SELECT k.seq, k.key_package FROM key_packages k
+             WHERE k.identity = ? AND k.seq = (SELECT MIN(seq) FROM key_packages WHERE device = k.device)",
+        )
+        .bind(identity)
+        .fetch_all(&mut *tx)
+        .await?;
+        let mut out = Vec::new();
+        for r in rows {
+            sqlx::query("DELETE FROM key_packages WHERE seq = ?")
+                .bind(r.get::<i64, _>(0))
+                .execute(&mut *tx)
+                .await?;
+            out.push(r.get(1));
+        }
+        tx.commit().await?;
+        Ok(out)
+    }
+
+    /// How many key packages a device has left here.
+    pub async fn key_package_count(&self, device: &str) -> Result<u32> {
+        let n: i64 = sqlx::query("SELECT COUNT(*) FROM key_packages WHERE device = ?")
+            .bind(device)
+            .fetch_one(self.db())
+            .await?
+            .get(0);
+        Ok(n as u32)
+    }
+
+    // Shared facts -----------------------------------------------------------
+
+    pub async fn set_meta(&self, key: &str, value: &str) -> Result<()> {
+        sqlx::query("INSERT INTO node_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+            .bind(key)
+            .bind(value)
+            .execute(self.db())
+            .await?;
+        Ok(())
+    }
+
+    pub async fn meta(&self, key: &str) -> Result<Option<String>> {
+        Ok(sqlx::query("SELECT value FROM node_meta WHERE key = ?")
+            .bind(key)
+            .fetch_optional(self.db())
+            .await?
+            .map(|r| r.get(0)))
+    }
+
+    /// This node's own iroh key, made on first use and kept in its data folder.
+    pub async fn node_secret(&self) -> Result<[u8; 32]> {
+        let path = self.inner.cfg.data_dir.join("node.key");
+        match tokio::fs::read(&path).await {
+            Ok(bytes) if bytes.len() == 32 => Ok(bytes.try_into().expect("32 bytes")),
+            Ok(_) => Err(NodeError::Io(std::io::Error::other("node.key is damaged"))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let key: [u8; 32] = rand::random();
+                tokio::fs::write(&path, key).await?;
+                Ok(key)
+            }
+            Err(e) => Err(e.into()),
+        }
     }
 
     // Mailbox ------------------------------------------------------------------

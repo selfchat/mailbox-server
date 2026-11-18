@@ -15,7 +15,10 @@ curl -fsSL https://github.com/selfchat/server/releases/latest/download/install.s
 ```
 
 It installs `selfchat-server`, starts it with your machine, and shows a QR
-code. In the app, open **Settings → Personal node → Add another** and scan it.
+code. In the app, open **Settings → Personal node** and paste or scan it.
+
+The node is reached by its own key over iroh, like your devices, so it works
+behind a home router: no domain, certificate or port forwarding needed.
 
 ## Docker
 
