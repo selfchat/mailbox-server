@@ -46,11 +46,6 @@ pub fn normalize(input: &str) -> Option<String> {
         .chars()
         .filter(|c| !c.is_whitespace() && *c != '-')
         .map(|c| c.to_ascii_uppercase())
-        .map(|c| match c {
-            '0' => 'O',
-            '1' => 'I',
-            c => c,
-        })
         .collect();
     if chars.len() != 8 || !chars.bytes().all(|b| ALPHABET.contains(&b)) {
         return None;
@@ -135,8 +130,8 @@ mod tests {
         assert_eq!(normalize("7kq2 m9xd").as_deref(), Some("7KQ2-M9XD"));
         assert_eq!(normalize("7KQ2-M9X"), None);
         assert_eq!(normalize("7KQ2-M9X!"), None);
-        // Typed 0 and 1 read as O and I.
-        assert_eq!(normalize("0K12-M9XD").as_deref(), Some("OKI2-M9XD"));
+        // Codes never contain 0, 1, I or O, so they can't be mixed up.
+        assert_eq!(normalize("0K12-M9XD"), None);
         assert_ne!(rendezvous_secret(&code), rendezvous_secret("7KQ2-M9XD"));
         assert_ne!(hello_proof(&code, "a", "b"), hello_proof(&code, "b", "a"));
         assert_ne!(transfer_key(&code, "a", "b"), transfer_key("7KQ2-M9XD", "a", "b"));
