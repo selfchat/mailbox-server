@@ -14,7 +14,9 @@ the two differ, this file wins for agents.
   changed and why.
 - The pull request description lists every change, how it was tested, and
   what's left out. Close issues with `Closes #12`, one per line.
-- Merge only when CI passes, with a squash merge. Fix failures on the branch.
+- **Don't merge pull requests.** A person merges them by hand (in selfchat/app,
+  merging also publishes a release). Push your commits, make sure CI passes,
+  fix failures on the branch, and say the pull request is ready.
 - Exception: a `selfchat-proto` change needs its own selfchat/server pull
   request first, then a tag. The app's pull request then pins that tag (see
   CONTRIBUTING.md). Never merge a path dependency.
