@@ -7,7 +7,8 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
-selfchat-node.workspace = true
+selfchat-node = { workspace = true, features = ["http", "iroh"] }
+iroh = "1.4"
 selfchat-proto.workspace = true
 anyhow.workspace = true
 axum.workspace = true

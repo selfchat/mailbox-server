@@ -6,7 +6,7 @@
 //! - identity records published to the Mainline DHT ([`record`])
 //! - envelopes that carry MLS ciphertext to a personal node ([`envelope`])
 //! - the signed event log spaces are built on ([`event`])
-//! - pairing an app with a personal node ([`pairing`])
+//! - pairing an app with a personal node ([`pairing`]) and talking to it over iroh ([`node`])
 //! - `/.well-known/selfchat` and the server API types ([`api`])
 //!
 //! Changes here land first, then the app bumps its pinned version. Servers
@@ -20,6 +20,7 @@ pub mod error;
 pub mod event;
 pub mod friend_link;
 pub mod identity;
+pub mod node;
 pub mod pairing;
 pub mod record;
 

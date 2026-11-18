@@ -18,7 +18,9 @@ Phase 1 (POC): personal node mode.
 | Media blobs: content-addressed (BLAKE3), checked while uploading, 2 GB default limit, 30-day expiry | Done |
 | Latest encrypted backup per owner | Done |
 | `@selfchat/server-api` TypeScript types | Done |
-| iroh transport, Mainline DHT records, built-in iroh-relay | Next |
+| The node over iroh (`selfchat-proto::node`): reachable by its key with no domain or open port; pairing links carry its iroh id | Done (v0.3.0) |
+| Key package stock per device, so friends can start a chat while you're offline | Done (v0.3.0) |
+| Built-in iroh-relay | Next |
 | Copies between a person's personal nodes, replace a lost node | Milestone 2 |
 | Scheduled backups to OpenDAL destinations (S3, SFTP, WebDAV…) | Milestone 2 |
 | Community servers, push relay, mirrors | Phases 2, 3 and 5 |
