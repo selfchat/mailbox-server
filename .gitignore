@@ -1,0 +1,6 @@
+target/
+node_modules/
+/data/
+selfchat-data/
+*.log
+.DS_Store

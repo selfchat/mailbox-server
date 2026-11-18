@@ -1,0 +1,33 @@
+[package]
+name = "selfchat-node"
+description = "selfchat personal node: mailbox, media cache, backups and pairing. Embedded by the desktop app."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[features]
+default = ["http"]
+# Axum routes, so the server binary and the desktop app serve the same API.
+http = ["dep:axum", "dep:futures-util"]
+
+[dependencies]
+selfchat-proto.workspace = true
+blake3.workspace = true
+bytes.workspace = true
+hex.workspace = true
+rand.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+axum = { workspace = true, optional = true }
+futures-util = { workspace = true, optional = true }
+
+[dev-dependencies]
+tempfile = "3"
+tower.workspace = true
+http-body-util = "0.1"

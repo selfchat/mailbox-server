@@ -1,0 +1,24 @@
+[Unit]
+Description=selfchat server
+Documentation=https://github.com/selfchat/server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=selfchat
+Group=selfchat
+Environment=SELFCHAT_DATA_DIR=/var/lib/selfchat
+ExecStart=/usr/local/bin/selfchat-server run
+Restart=on-failure
+RestartSec=5
+
+# Hardening: the server only needs its data folder and the network.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/selfchat
+StateDirectory=selfchat
+
+[Install]
+WantedBy=multi-user.target

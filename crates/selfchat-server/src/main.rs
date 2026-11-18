@@ -1,0 +1,178 @@
+//! selfchat-server: one binary for personal nodes and community servers.
+//!
+//! ```text
+//! selfchat-server run                 start (personal node mode for now)
+//! selfchat-server pair                show a QR code to pair the app
+//! selfchat-server migrate --to postgres
+//! ```
+//!
+//! Every setting has a default, so `selfchat-server run` is enough to start.
+
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use anyhow::{bail, Context, Result};
+use clap::{Parser, Subcommand, ValueEnum};
+use qrcode::render::unicode::Dense1x2;
+use qrcode::QrCode;
+use selfchat_node::{now_ms, Node, NodeConfig};
+use selfchat_proto::pairing::PairingLink;
+use tower_http::trace::TraceLayer;
+
+#[derive(Parser)]
+#[command(version, about = "selfchat personal node and community server")]
+struct Cli {
+    /// Where the server keeps its data.
+    #[arg(long, global = true, env = "SELFCHAT_DATA_DIR", default_value = default_data_dir())]
+    data_dir: PathBuf,
+
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Start the server.
+    Run(RunArgs),
+    /// Make a one-time pairing code and show it as a QR code for the app.
+    Pair(PairArgs),
+    /// Move a community server to another database.
+    Migrate {
+        #[arg(long, value_enum)]
+        to: Database,
+    },
+}
+
+#[derive(clap::Args, Clone)]
+struct RunArgs {
+    /// Address to listen on.
+    #[arg(long, env = "SELFCHAT_LISTEN", default_value = "0.0.0.0:7480")]
+    listen: SocketAddr,
+
+    #[arg(long, value_enum, env = "SELFCHAT_MODE", default_value = "personal-node")]
+    mode: RunMode,
+
+    /// Largest file the node keeps, in megabytes.
+    #[arg(long, env = "SELFCHAT_MAX_FILE_MB", default_value_t = 2048)]
+    max_file_mb: u64,
+}
+
+#[derive(clap::Args)]
+struct PairArgs {
+    /// The address the app should use to reach this server, e.g.
+    /// https://node.example.com. Defaults to this machine on port 7480.
+    #[arg(long, env = "SELFCHAT_PUBLIC_URL")]
+    public_url: Option<String>,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum RunMode {
+    PersonalNode,
+    CommunityServer,
+    Both,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Database {
+    Postgres,
+}
+
+fn default_data_dir() -> &'static str {
+    if cfg!(target_os = "linux") {
+        "/var/lib/selfchat"
+    } else {
+        "./selfchat-data"
+    }
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "info,tower_http=warn,sqlx=warn".into()),
+        )
+        .init();
+    let cli = Cli::parse();
+    match cli.command.unwrap_or(Command::Run(RunArgs {
+        listen: "0.0.0.0:7480".parse().unwrap(),
+        mode: RunMode::PersonalNode,
+        max_file_mb: 2048,
+    })) {
+        Command::Run(args) => run(cli.data_dir, args).await,
+        Command::Pair(args) => pair(cli.data_dir, args).await,
+        Command::Migrate { to: Database::Postgres } => {
+            bail!("Moving to PostgreSQL arrives with community servers (phase 2). Personal nodes always use SQLite.")
+        }
+    }
+}
+
+async fn open_node(data_dir: PathBuf, max_file_mb: Option<u64>) -> Result<Node> {
+    let mut cfg = NodeConfig::new(&data_dir);
+    if let Some(mb) = max_file_mb {
+        cfg.max_blob_bytes = mb * 1024 * 1024;
+    }
+    Node::open(cfg)
+        .await
+        .with_context(|| format!("couldn't open the data folder {}", data_dir.display()))
+}
+
+async fn run(data_dir: PathBuf, args: RunArgs) -> Result<()> {
+    if !matches!(args.mode, RunMode::PersonalNode) {
+        bail!("Community server mode arrives in phase 2. Run with --mode personal-node for now.");
+    }
+    let node = open_node(data_dir.clone(), Some(args.max_file_mb)).await?;
+
+    // Clear expired mail and files every ten minutes.
+    let sweeper = node.clone();
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(Duration::from_secs(600));
+        loop {
+            tick.tick().await;
+            match sweeper.sweep(now_ms()).await {
+                Ok(s) if s.mail + s.blobs > 0 => tracing::info!(mail = s.mail, blobs = s.blobs, "cleared expired data"),
+                Ok(_) => {}
+                Err(e) => tracing::warn!(error = %e, "sweep failed"),
+            }
+        }
+    });
+
+    if !node.is_paired().await? {
+        tracing::info!("Not paired yet. Run `selfchat-server pair` and scan the QR code in the app.");
+    }
+
+    let app = selfchat_node::http::router(node).layer(TraceLayer::new_for_http());
+    let listener = tokio::net::TcpListener::bind(args.listen)
+        .await
+        .with_context(|| format!("couldn't listen on {}. Is something else using that port?", args.listen))?;
+    tracing::info!(data = %data_dir.display(), "personal node listening on {}", args.listen);
+    axum::serve(listener, app)
+        .with_graceful_shutdown(async {
+            let _ = tokio::signal::ctrl_c().await;
+            tracing::info!("shutting down");
+        })
+        .await?;
+    Ok(())
+}
+
+async fn pair(data_dir: PathBuf, args: PairArgs) -> Result<()> {
+    let node = open_node(data_dir, None).await?;
+    let code = node.new_pairing_code().await?;
+    let url = args.public_url.unwrap_or_else(|| "http://localhost:7480".into());
+    let link = PairingLink { v: 1, url: url.clone(), code: code.clone() }.encode();
+    let qr = QrCode::new(link.as_bytes())?
+        .render::<Dense1x2>()
+        .dark_color(Dense1x2::Light)
+        .light_color(Dense1x2::Dark)
+        .quiet_zone(true)
+        .build();
+    println!("\nIn the selfchat app, open Settings → Personal node → Add another, and scan this code:\n");
+    println!("{qr}");
+    println!("Or paste this link:\n  {link}\n");
+    println!("Pairing code {code} works once, for the next 15 minutes. The app will connect to {url}.");
+    if url.contains("localhost") {
+        println!("Tip: pass --public-url with an address your phone and other computers can reach.");
+    }
+    Ok(())
+}
