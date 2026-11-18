@@ -11,6 +11,8 @@ Phase 1 (POC): personal node mode.
 | Area | State |
 | --- | --- |
 | `selfchat-proto`: identity and device keys, friend links, signed requests, envelopes, pairing links, signed event log, API types | Done |
+| `selfchat-proto::dm`: device-to-device messaging over iroh (ALPN `selfchat/dm/1`), MLS ciphersuite, key packages, Welcome, app messages | Done (v0.1.0) |
+| `selfchat-proto::record`: identity records on the Mainline DHT (an identity's devices and personal nodes) | Done (v0.1.0) |
 | Pairing with the app by one-time code and QR | Done |
 | Mailbox: anyone deposits, paired devices fetch and acknowledge; deleted once every device has it, or after 30 days; per-person quota | Done |
 | Media blobs: content-addressed (BLAKE3), checked while uploading, 2 GB default limit, 30-day expiry | Done |
@@ -70,5 +72,8 @@ cargo test --workspace
 cargo run -p selfchat-proto --features specta --bin export-api-types   # regenerate TS types
 ```
 
-Protocol changes land here first. The app pins `selfchat-proto` and
-`selfchat-node` by Git tag and follows with a pull request that bumps them.
+Protocol changes land here first. The app pins `selfchat-proto` by Git tag
+(`v0.1.0` and up) and follows with a pull request that bumps it.
+
+Releasing a protocol version: bump `version` in `Cargo.toml`, tag `vX.Y.Z`
+and push the tag. CI publishes `@selfchat/server-api` to GitHub Packages.

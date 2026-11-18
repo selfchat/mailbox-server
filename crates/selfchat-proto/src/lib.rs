@@ -2,6 +2,8 @@
 //!
 //! - identity and device keys ([`identity`]) and friend links ([`friend_link`])
 //! - signed HTTP requests from a device ([`auth`])
+//! - device-to-device messaging over iroh, with MLS ([`dm`])
+//! - identity records published to the Mainline DHT ([`record`])
 //! - envelopes that carry MLS ciphertext to a personal node ([`envelope`])
 //! - the signed event log spaces are built on ([`event`])
 //! - pairing an app with a personal node ([`pairing`])
@@ -12,12 +14,14 @@
 
 pub mod api;
 pub mod auth;
+pub mod dm;
 pub mod envelope;
 pub mod error;
 pub mod event;
 pub mod friend_link;
 pub mod identity;
 pub mod pairing;
+pub mod record;
 
 pub use error::{Error, Result};
 
