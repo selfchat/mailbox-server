@@ -144,11 +144,22 @@ pub enum AppMessage {
     /// "I've read everything up to this time."
     #[serde(rename_all = "camelCase")]
     Read { up_to: i64 },
-    /// The sender's current name and colour.
-    Profile { name: String, color: String },
+    /// The sender's current name, colour and picture.
+    Profile {
+        name: String,
+        color: String,
+        /// The profile picture as a `data:image/...;base64,` URL of at most
+        /// [`MAX_AVATAR_BYTES`]; `""` removes it. Left out by apps that
+        /// don't send pictures, which leaves the current one as it is.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        avatar: Option<String>,
+    },
     /// The chat's title or members changed.
     Chat { info: ChatInfo },
 }
+
+/// Largest profile picture, as a data URL. A 256-pixel WebP is far smaller.
+pub const MAX_AVATAR_BYTES: usize = 96 * 1024;
 
 pub fn encode_bytes(bytes: &[u8]) -> String {
     B64.encode(bytes)
@@ -216,5 +227,19 @@ mod tests {
         assert_eq!(json, r#"{"t":"text","id":"1","body":"hi","sentAt":5}"#);
         let r: Response = serde_json::from_str(r#"{"type":"ok"}"#).unwrap();
         assert_eq!(r, Response::Ok);
+    }
+}
+
+#[cfg(test)]
+mod profile_tests {
+    use super::*;
+
+    #[test]
+    fn profile_without_avatar_reads_as_none() {
+        let old = r##"{"t":"profile","name":"Adam","color":"#c8f542"}"##;
+        let m: AppMessage = serde_json::from_str(old).unwrap();
+        assert_eq!(m, AppMessage::Profile { name: "Adam".into(), color: "#c8f542".into(), avatar: None });
+        let json = serde_json::to_string(&m).unwrap();
+        assert!(!json.contains("avatar"));
     }
 }
