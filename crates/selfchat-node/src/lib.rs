@@ -144,11 +144,15 @@ impl Node {
     /// Makes a one-time code, like `K7QM-4XTP-9HRW`.
     pub async fn new_pairing_code(&self) -> Result<String> {
         const ALPHABET: &[u8] = b"ABCDEFGHJKMNPQRSTUVWXYZ23456789";
-        let mut rng = rand::thread_rng();
-        let code = (0..3)
-            .map(|_| (0..4).map(|_| ALPHABET[rng.gen_range(0..ALPHABET.len())] as char).collect::<String>())
-            .collect::<Vec<_>>()
-            .join("-");
+        // Made before the await: the thread's RNG can't cross it, and the
+        // future must be Send so the desktop app can run the node.
+        let code = {
+            let mut rng = rand::thread_rng();
+            (0..3)
+                .map(|_| (0..4).map(|_| ALPHABET[rng.gen_range(0..ALPHABET.len())] as char).collect::<String>())
+                .collect::<Vec<_>>()
+                .join("-")
+        };
         sqlx::query("INSERT INTO pairing_codes (code, expires_at) VALUES (?, ?)")
             .bind(&code)
             .bind(now_ms() + self.inner.cfg.pairing_ttl_ms)
