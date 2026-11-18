@@ -92,13 +92,21 @@ owner: string }
 
 export type PairingLink = { v: number; 
 /**
- * Where the app reaches the node, e.g. "https://node.example.com".
- */
-url: string; 
-/**
  * One-time code, valid for a few minutes.
  */
-code: string }
+code: string; 
+/**
+ * The node's iroh id, base64url.
+ */
+node?: string | null; 
+/**
+ * A relay where the node was reachable. Hint only.
+ */
+relay?: string | null; 
+/**
+ * Where the node's HTTP API is, e.g. "https://node.example.com".
+ */
+url?: string | null }
 
 /**
  * What a server is and speaks. The app's sign-in screen shows this.

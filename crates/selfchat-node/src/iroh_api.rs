@@ -1,0 +1,199 @@
+//! The personal node over iroh ([`selfchat_proto::node`]).
+//!
+//! The node has its own iroh key (kept in `node.key`), publishes its relay
+//! address to the Mainline DHT and answers on [`node::ALPN`]. Owners' apps
+//! and friends' apps reach it by that key, so a node behind a home router
+//! needs no domain, certificate or port forwarding.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use iroh::endpoint::{presets, Connection, RecvStream};
+use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, SecretKey};
+use iroh_mainline_address_lookup::DhtAddressLookup;
+use iroh_mdns_address_lookup::MdnsAddressLookup;
+use selfchat_proto::dm::{decode_frame_body, encode_frame, frame_len, MAX_FRAME};
+use selfchat_proto::identity::{DeviceCert, IdentityId};
+use selfchat_proto::node::{self, NodeRequest, NodeResponse};
+use tokio::task::JoinHandle;
+
+use crate::{Node, NodeError};
+
+/// The relay the node uses, kept in node_meta for the `pair` command.
+pub const META_RELAY: &str = "relay";
+/// The node's iroh id, base64url, kept in node_meta for the `pair` command.
+pub const META_NODE_ID: &str = "node_id";
+
+#[derive(Debug, Clone)]
+pub struct IrohConfig {
+    pub relays: bool,
+    pub dht: bool,
+    pub mdns: bool,
+    /// Listen only on localhost (tests).
+    pub localhost_only: bool,
+}
+
+impl Default for IrohConfig {
+    fn default() -> Self {
+        Self { relays: true, dht: true, mdns: true, localhost_only: false }
+    }
+}
+
+pub struct NodeEndpoint {
+    endpoint: Endpoint,
+    tasks: Vec<JoinHandle<()>>,
+}
+
+/// An iroh endpoint id as the base64url id the protocol uses.
+pub fn id_string(id: &EndpointId) -> String {
+    IdentityId(*id.as_bytes()).encode()
+}
+
+impl NodeEndpoint {
+    pub async fn start(node: Node, cfg: IrohConfig) -> Result<Self, NodeError> {
+        let secret = SecretKey::from_bytes(&node.node_secret().await?);
+        let io = |e: &dyn std::fmt::Display| NodeError::Io(std::io::Error::other(e.to_string()));
+        let mut builder = Endpoint::builder(presets::Minimal)
+            .secret_key(secret)
+            .alpns(vec![node::ALPN.to_vec()])
+            .relay_mode(if cfg.relays { iroh::endpoint::default_relay_mode() } else { RelayMode::Disabled });
+        if cfg.localhost_only {
+            builder = builder.clear_ip_transports().bind_addr("127.0.0.1:0").map_err(|e| io(&e))?;
+        }
+        if cfg.dht {
+            builder = builder.address_lookup(DhtAddressLookup::builder());
+        }
+        if cfg.mdns {
+            builder = builder.address_lookup(MdnsAddressLookup::builder().service_name("selfchat"));
+        }
+        let endpoint = builder.bind().await.map_err(|e| io(&e))?;
+        node.set_meta(META_NODE_ID, &id_string(&endpoint.id())).await?;
+        tracing::info!(node_id = %id_string(&endpoint.id()), "personal node reachable over iroh");
+
+        let node = Arc::new(node);
+        let mut tasks = vec![tokio::spawn(accept_loop(endpoint.clone(), node.clone()))];
+        // Keep the current relay in node_meta so `selfchat-server pair` can
+        // put it in the pairing link.
+        let ep = endpoint.clone();
+        tasks.push(tokio::spawn(async move {
+            loop {
+                let _ = tokio::time::timeout(Duration::from_secs(15), ep.online()).await;
+                if let Some(url) = ep.addr().relay_urls().next() {
+                    let _ = node.set_meta(META_RELAY, &url.to_string()).await;
+                }
+                tokio::time::sleep(Duration::from_secs(60)).await;
+            }
+        }));
+        Ok(Self { endpoint, tasks })
+    }
+
+    pub fn id(&self) -> EndpointId {
+        self.endpoint.id()
+    }
+
+    pub fn addr(&self) -> EndpointAddr {
+        self.endpoint.addr()
+    }
+
+    pub async fn shutdown(self) {
+        for t in self.tasks {
+            t.abort();
+        }
+        self.endpoint.close().await;
+    }
+}
+
+async fn accept_loop(endpoint: Endpoint, node: Arc<Node>) {
+    while let Some(incoming) = endpoint.accept().await {
+        let node = node.clone();
+        tokio::spawn(async move {
+            match incoming.await {
+                Ok(conn) => serve(conn, node).await,
+                Err(e) => tracing::debug!(error = %e, "incoming connection failed"),
+            }
+        });
+    }
+}
+
+async fn read_frame(recv: &mut RecvStream) -> Option<Vec<u8>> {
+    let buf = recv.read_to_end(MAX_FRAME + 4).await.ok()?;
+    let len = frame_len(buf.get(..4)?.try_into().ok()?).ok()?;
+    (buf.len() == 4 + len).then(|| buf[4..].to_vec())
+}
+
+async fn serve(conn: Connection, node: Arc<Node>) {
+    let remote = id_string(&conn.remote_id());
+    while let Ok((mut send, mut recv)) = conn.accept_bi().await {
+        let node = node.clone();
+        let remote = remote.clone();
+        tokio::spawn(async move {
+            let response = match read_frame(&mut recv).await.and_then(|b| decode_frame_body::<NodeRequest>(&b).ok()) {
+                Some(req) => handle(&node, &remote, req).await,
+                None => NodeResponse::Error { message: "Couldn't read that request.".into(), retry: false },
+            };
+            if let Ok(frame) = encode_frame(&response) {
+                let _ = send.write_all(&frame).await;
+                let _ = send.finish();
+            }
+        });
+    }
+}
+
+/// The certificate must verify and name the device that connected.
+fn check_cert(cert: &DeviceCert, remote: &str) -> Result<(), NodeError> {
+    if cert.verify() && cert.device == remote {
+        Ok(())
+    } else {
+        Err(NodeError::BadCert)
+    }
+}
+
+pub async fn handle(node: &Node, remote: &str, req: NodeRequest) -> NodeResponse {
+    let result: Result<NodeResponse, NodeError> = async {
+        Ok(match req {
+            NodeRequest::Info => NodeResponse::Info {
+                protocol: selfchat_proto::PROTOCOL_VERSION,
+                version: env!("CARGO_PKG_VERSION").into(),
+                paired: node.is_paired().await?,
+            },
+            NodeRequest::Pair { code, cert } => {
+                check_cert(&cert, remote)?;
+                NodeResponse::Paired { owner: node.pair(&code, &cert).await? }
+            }
+            NodeRequest::Deposit { envelope } => {
+                node.deposit(&envelope).await?;
+                NodeResponse::Ok
+            }
+            NodeRequest::Fetch { cert, limit } => {
+                check_cert(&cert, remote)?;
+                node.authorize(&cert).await?;
+                NodeResponse::Mail { items: node.fetch(&cert, limit).await? }
+            }
+            NodeRequest::Ack { cert, ids } => {
+                check_cert(&cert, remote)?;
+                node.authorize(&cert).await?;
+                node.ack(&cert, &ids).await?;
+                NodeResponse::Ok
+            }
+            NodeRequest::PutKeyPackages { cert, key_packages } => {
+                check_cert(&cert, remote)?;
+                node.put_key_packages(&cert, &key_packages).await?;
+                NodeResponse::Ok
+            }
+            NodeRequest::ClaimKeyPackages { identity } => {
+                if IdentityId::decode(&identity).is_none() {
+                    return Err(NodeError::UnknownRecipient);
+                }
+                NodeResponse::KeyPackages { key_packages: node.claim_key_packages(&identity).await? }
+            }
+        })
+    }
+    .await;
+    result.unwrap_or_else(|e| {
+        let retry = matches!(e, NodeError::Db(_) | NodeError::Io(_) | NodeError::Full);
+        if retry {
+            tracing::warn!(error = %e, "node request failed");
+        }
+        NodeResponse::Error { message: e.to_string(), retry }
+    })
+}

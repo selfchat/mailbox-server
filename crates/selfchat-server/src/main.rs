@@ -16,6 +16,7 @@ use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
 use qrcode::render::unicode::Dense1x2;
 use qrcode::QrCode;
+use selfchat_node::iroh_api::{IrohConfig, NodeEndpoint};
 use selfchat_node::{now_ms, Node, NodeConfig};
 use selfchat_proto::pairing::PairingLink;
 use tower_http::trace::TraceLayer;
@@ -56,6 +57,10 @@ struct RunArgs {
     /// Largest file the node keeps, in megabytes.
     #[arg(long, env = "SELFCHAT_MAX_FILE_MB", default_value_t = 2048)]
     max_file_mb: u64,
+
+    /// Serve only the HTTP API, not iroh.
+    #[arg(long, env = "SELFCHAT_NO_IROH")]
+    no_iroh: bool,
 }
 
 #[derive(clap::Args)]
@@ -99,6 +104,7 @@ async fn main() -> Result<()> {
         listen: "0.0.0.0:7480".parse().unwrap(),
         mode: RunMode::PersonalNode,
         max_file_mb: 2048,
+        no_iroh: false,
     })) {
         Command::Run(args) => run(cli.data_dir, args).await,
         Command::Pair(args) => pair(cli.data_dir, args).await,
@@ -142,6 +148,17 @@ async fn run(data_dir: PathBuf, args: RunArgs) -> Result<()> {
         tracing::info!("Not paired yet. Run `selfchat-server pair` and scan the QR code in the app.");
     }
 
+    // Reachable over iroh by the node's key: no domain or open port needed.
+    let iroh = if args.no_iroh {
+        None
+    } else {
+        Some(
+            NodeEndpoint::start(node.clone(), IrohConfig::default())
+                .await
+                .context("couldn't start the iroh endpoint")?,
+        )
+    };
+
     let app = selfchat_node::http::router(node).layer(TraceLayer::new_for_http());
     let listener = tokio::net::TcpListener::bind(args.listen)
         .await
@@ -153,14 +170,28 @@ async fn run(data_dir: PathBuf, args: RunArgs) -> Result<()> {
             tracing::info!("shutting down");
         })
         .await?;
+    if let Some(iroh) = iroh {
+        iroh.shutdown().await;
+    }
     Ok(())
 }
 
 async fn pair(data_dir: PathBuf, args: PairArgs) -> Result<()> {
     let node = open_node(data_dir, None).await?;
     let code = node.new_pairing_code().await?;
-    let url = args.public_url.unwrap_or_else(|| "http://localhost:7480".into());
-    let link = PairingLink { v: 1, url: url.clone(), code: code.clone() }.encode();
+    // The node's iroh id comes from its key; the running server records its
+    // relay so the app's first connection is fast.
+    let node_id = iroh::SecretKey::from_bytes(&node.node_secret().await?).public();
+    let node_id = selfchat_node::iroh_api::id_string(&node_id);
+    let relay = node.meta(selfchat_node::iroh_api::META_RELAY).await?;
+    let link = PairingLink {
+        v: 1,
+        code: code.clone(),
+        node: Some(node_id),
+        relay: relay.clone(),
+        url: args.public_url.clone(),
+    }
+    .encode();
     let qr = QrCode::new(link.as_bytes())?
         .render::<Dense1x2>()
         .dark_color(Dense1x2::Light)
@@ -170,9 +201,9 @@ async fn pair(data_dir: PathBuf, args: PairArgs) -> Result<()> {
     println!("\nIn the selfchat app, open Settings → Personal node → Add another, and scan this code:\n");
     println!("{qr}");
     println!("Or paste this link:\n  {link}\n");
-    println!("Pairing code {code} works once, for the next 15 minutes. The app will connect to {url}.");
-    if url.contains("localhost") {
-        println!("Tip: pass --public-url with an address your phone and other computers can reach.");
+    println!("Pairing code {code} works once, for the next 15 minutes.");
+    if relay.is_none() {
+        println!("Tip: start the server first (`selfchat-server run`) so the link includes its relay and pairing is instant.");
     }
     Ok(())
 }
