@@ -1,7 +1,28 @@
-//! Friend links: `selfchat://add/<payload>`, also shown as a QR code.
+//! Friend links, also shown as a QR code.
 //!
-//! The payload names the person, their identity key and the device that made
-//! the link, signed by the identity so nobody can swap in another key.
+//! The short form is just the identity key:
+//!
+//! ```text
+//! selfchat://add/<identity key, base64url>
+//! ```
+//!
+//! That is all a friend needs: the app finds the person's devices in their
+//! identity record on the DHT ([`crate::record`]), every device is certified
+//! by the identity key, and their name arrives, authenticated, once the chat
+//! is set up. No signature is needed because nothing in the link can be
+//! swapped without changing whose link it is.
+//!
+//! A link may add hints for a faster first connection, so the first message
+//! doesn't wait for a DHT lookup:
+//!
+//! ```text
+//! selfchat://add/<identity>?d=<device key>&r=<relay host>
+//! ```
+//!
+//! Hints aren't signed and don't need to be: the device must present a
+//! certificate from the identity key before anything is sent to it.
+//!
+//! The older long form (signed JSON with a name, protocol v0.1) still parses.
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
 use ed25519_dalek::{Signature, Verifier};
@@ -12,18 +33,73 @@ use crate::identity::{DeviceKey, Identity, IdentityId};
 
 pub const SCHEME_PREFIX: &str = "selfchat://add/";
 const MAX_NAME_LEN: usize = 64;
+const MAX_RELAY_HOST_LEN: usize = 100;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FriendLink {
     pub identity: IdentityId,
-    pub device: IdentityId,
-    pub name: String,
-    pub created_at: i64,
-    /// Where the device could be reached when the link was made: a relay
-    /// URL. Only a hint for connecting faster, so it isn't signed; the
-    /// connection itself is authenticated by the device key.
+    /// A device to try first. Hint only.
+    pub device: Option<IdentityId>,
+    /// The person's name, from long links only. Short links leave it to the
+    /// chat setup, where it is authenticated.
+    pub name: Option<String>,
+    /// A relay URL where `device` was reachable. Hint only.
     pub relay: Option<String>,
 }
+
+/// The short link: identity key only.
+pub fn encode_short(identity: &IdentityId) -> String {
+    format!("{SCHEME_PREFIX}{}", identity.encode())
+}
+
+/// The short link plus connection hints for a fast first connection.
+pub fn encode_hinted(identity: &IdentityId, device: &IdentityId, relay: Option<&str>) -> String {
+    let mut link = format!("{}?d={}", encode_short(identity), device.encode());
+    if let Some(host) = relay.and_then(relay_host) {
+        link.push_str("&r=");
+        link.push_str(&host);
+    }
+    link
+}
+
+/// `https://euc1-1.relay.n0.iroh.link./` → `euc1-1.relay.n0.iroh.link`
+fn relay_host(url: &str) -> Option<String> {
+    let host = url.strip_prefix("https://")?.split('/').next()?.trim_end_matches('.');
+    valid_host(host).then(|| host.to_owned())
+}
+
+fn valid_host(host: &str) -> bool {
+    !host.is_empty()
+        && host.len() <= MAX_RELAY_HOST_LEN
+        && host.contains('.')
+        && host.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+}
+
+/// Accepts a short or long link, or just the part after `selfchat://add/`.
+pub fn decode(input: &str) -> Result<FriendLink> {
+    let input = input.trim();
+    let rest = input.strip_prefix(SCHEME_PREFIX).unwrap_or(input);
+    let (payload, query) = rest.split_once('?').unwrap_or((rest, ""));
+    let payload = payload.trim_end_matches('/');
+
+    if let Some(identity) = IdentityId::decode(payload) {
+        let mut link = FriendLink { identity, device: None, name: None, relay: None };
+        for pair in query.split('&').filter(|p| !p.is_empty()) {
+            match pair.split_once('=') {
+                Some(("d", d)) => link.device = IdentityId::decode(d),
+                Some(("r", r)) if valid_host(r) => link.relay = Some(format!("https://{r}./")),
+                _ => {}
+            }
+        }
+        if identity.verifying_key().is_none() {
+            return Err(Error::InvalidFriendLink);
+        }
+        return Ok(link);
+    }
+    decode_long(payload)
+}
+
+// The v0.1 long form ------------------------------------------------------
 
 #[derive(Serialize, Deserialize)]
 struct Wire {
@@ -41,12 +117,8 @@ fn signed_bytes(id: &str, dev: &str, name: &str, ts: i64) -> Vec<u8> {
     format!("selfchat/friend-link/v1\n{id}\n{dev}\n{ts}\n{name}").into_bytes()
 }
 
-pub fn encode(identity: &Identity, device: &DeviceKey, name: &str, created_at: i64) -> String {
-    encode_with_relay(identity, device, name, created_at, None)
-}
-
-/// Like [`encode`], with a relay hint for a faster first connection.
-pub fn encode_with_relay(identity: &Identity, device: &DeviceKey, name: &str, created_at: i64, relay: Option<&str>) -> String {
+/// The v0.1 long link: signed, with a name. Kept for older apps.
+pub fn encode_long(identity: &Identity, device: &DeviceKey, name: &str, created_at: i64, relay: Option<&str>) -> String {
     let id = identity.id().encode();
     let dev = device.public().encode();
     let name: String = name.chars().take(MAX_NAME_LEN).collect();
@@ -64,10 +136,7 @@ pub fn encode_with_relay(identity: &Identity, device: &DeviceKey, name: &str, cr
     format!("{SCHEME_PREFIX}{}", B64.encode(json))
 }
 
-/// Accepts the full link, or just the payload if someone pasted only that.
-pub fn decode(input: &str) -> Result<FriendLink> {
-    let input = input.trim();
-    let payload = input.strip_prefix(SCHEME_PREFIX).unwrap_or(input);
+fn decode_long(payload: &str) -> Result<FriendLink> {
     let json = B64.decode(payload).map_err(|_| Error::InvalidFriendLink)?;
     let wire: Wire = serde_json::from_slice(&json).map_err(|_| Error::InvalidFriendLink)?;
     if wire.v != 1 || wire.name.chars().count() > MAX_NAME_LEN {
@@ -82,9 +151,8 @@ pub fn decode(input: &str) -> Result<FriendLink> {
         .map_err(|_| Error::InvalidFriendLink)?;
     Ok(FriendLink {
         identity,
-        device,
-        name: wire.name,
-        created_at: wire.ts,
+        device: Some(device),
+        name: Some(wire.name),
         relay: wire.relay.filter(|r| r.len() <= 200 && r.starts_with("https://")),
     })
 }
@@ -95,31 +163,54 @@ mod tests {
     use crate::identity::RecoveryWords;
 
     #[test]
-    fn round_trip() {
-        let id = RecoveryWords::generate().identity();
-        let dev = DeviceKey::generate();
-        let link = encode(&id, &dev, "Thando", 42);
-        assert!(link.starts_with(SCHEME_PREFIX));
+    fn short_link_is_short_and_round_trips() {
+        let id = RecoveryWords::generate().identity().id();
+        let link = encode_short(&id);
+        assert_eq!(link.len(), SCHEME_PREFIX.len() + 43);
         let parsed = decode(&link).unwrap();
-        assert_eq!(parsed.identity, id.id());
-        assert_eq!(parsed.device, dev.public());
-        assert_eq!(parsed.name, "Thando");
-        assert_eq!(parsed.relay, None);
-        let hinted = encode_with_relay(&id, &dev, "Thando", 42, Some("https://relay.example/"));
-        assert_eq!(decode(&hinted).unwrap().relay.as_deref(), Some("https://relay.example/"));
-        // Payload alone works too.
-        assert_eq!(decode(&link[SCHEME_PREFIX.len()..]).unwrap(), parsed);
+        assert_eq!(parsed, FriendLink { identity: id, device: None, name: None, relay: None });
+        // Just the key works too, as does a trailing slash or whitespace.
+        assert_eq!(decode(&id.encode()).unwrap().identity, id);
+        assert_eq!(decode(&format!(" {link}/ ")).unwrap().identity, id);
     }
 
     #[test]
-    fn rejects_swapped_name() {
+    fn hints_round_trip() {
+        let id = RecoveryWords::generate().identity().id();
+        let dev = DeviceKey::generate().public();
+        let link = encode_hinted(&id, &dev, Some("https://euc1-1.relay.n0.iroh.link./"));
+        assert!(link.len() < 140, "{} chars", link.len());
+        let parsed = decode(&link).unwrap();
+        assert_eq!(parsed.identity, id);
+        assert_eq!(parsed.device, Some(dev));
+        assert_eq!(parsed.relay.as_deref(), Some("https://euc1-1.relay.n0.iroh.link./"));
+        // Bad hints are dropped, not fatal.
+        let odd = format!("{}?d=nope&r=evil/path&x=1", encode_short(&id));
+        assert_eq!(decode(&odd).unwrap(), FriendLink { identity: id, device: None, name: None, relay: None });
+    }
+
+    #[test]
+    fn long_links_still_work() {
         let id = RecoveryWords::generate().identity();
-        let link = encode(&id, &DeviceKey::generate(), "Thando", 42);
+        let dev = DeviceKey::generate();
+        let link = encode_long(&id, &dev, "Thando", 42, Some("https://relay.example/"));
+        let parsed = decode(&link).unwrap();
+        assert_eq!(parsed.identity, id.id());
+        assert_eq!(parsed.device, Some(dev.public()));
+        assert_eq!(parsed.name.as_deref(), Some("Thando"));
+        assert_eq!(parsed.relay.as_deref(), Some("https://relay.example/"));
+    }
+
+    #[test]
+    fn rejects_forged_long_links_and_junk() {
+        let id = RecoveryWords::generate().identity();
+        let link = encode_long(&id, &DeviceKey::generate(), "Thando", 42, None);
         let json = B64.decode(&link[SCHEME_PREFIX.len()..]).unwrap();
         let mut wire: Wire = serde_json::from_slice(&json).unwrap();
         wire.name = "Mallory".into();
         let forged = format!("{SCHEME_PREFIX}{}", B64.encode(serde_json::to_vec(&wire).unwrap()));
         assert!(decode(&forged).is_err());
         assert!(decode("https://example.com").is_err());
+        assert!(decode("selfchat://add/").is_err());
     }
 }
