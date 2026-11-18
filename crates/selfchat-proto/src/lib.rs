@@ -3,6 +3,7 @@
 //! - identity and device keys ([`identity`]) and friend links ([`friend_link`])
 //! - signed HTTP requests from a device ([`auth`])
 //! - device-to-device messaging over iroh, with MLS ([`dm`])
+//! - linking a new device to an account with a short code ([`link`])
 //! - identity records published to the Mainline DHT ([`record`])
 //! - envelopes that carry MLS ciphertext to a personal node ([`envelope`])
 //! - the signed event log spaces are built on ([`event`])
@@ -20,6 +21,7 @@ pub mod error;
 pub mod event;
 pub mod friend_link;
 pub mod identity;
+pub mod link;
 pub mod node;
 pub mod pairing;
 pub mod record;
