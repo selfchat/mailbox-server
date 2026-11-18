@@ -1,0 +1,74 @@
+# selfchat server
+
+One Linux binary for selfchat personal nodes and community servers, plus the
+protocol crates the app depends on. The app lives in
+[selfchat/client](https://github.com/selfchat/client).
+
+## Status
+
+Phase 1 (POC): personal node mode.
+
+| Area | State |
+| --- | --- |
+| `selfchat-proto`: identity and device keys, friend links, signed requests, envelopes, pairing links, signed event log, API types | Done |
+| Pairing with the app by one-time code and QR | Done |
+| Mailbox: anyone deposits, paired devices fetch and acknowledge; deleted once every device has it, or after 30 days; per-person quota | Done |
+| Media blobs: content-addressed (BLAKE3), checked while uploading, 2 GB default limit, 30-day expiry | Done |
+| Latest encrypted backup per owner | Done |
+| `@selfchat/server-api` TypeScript types | Done |
+| iroh transport, Mainline DHT records, built-in iroh-relay | Next |
+| Copies between a person's personal nodes, replace a lost node | Milestone 2 |
+| Scheduled backups to OpenDAL destinations (S3, SFTP, WebDAV…) | Milestone 2 |
+| Community servers, push relay, mirrors | Phases 2, 3 and 5 |
+
+## Layout
+
+```
+crates/
+  selfchat-proto/       Shared protocol: keys, envelopes, signed log, API types
+  selfchat-node/        Personal node engine and its HTTP API (also embedded by the app)
+  selfchat-community/   Spaces, rooms, roles, accounts, search, uploads, mirroring (phase 2)
+  selfchat-server/      The binary: CLI, modes, HTTP
+  selfchat-push-relay/  Content-free push relay for Apple and Google (phase 3)
+migrations/sqlite|postgres
+packages/server-api/    TypeScript API types, published as @selfchat/server-api
+deploy/                 Dockerfile, docker-compose.yml with Caddy, install.sh, systemd unit
+docs/                   Self-hosting guides, pulled into the docs site
+```
+
+## Run it
+
+```sh
+cargo run -p selfchat-server -- --data-dir ./data run
+cargo run -p selfchat-server -- --data-dir ./data pair --public-url http://<this machine>:7480
+```
+
+See [docs/personal-node.md](docs/personal-node.md) for installing on a server.
+
+## API
+
+| Method | Path | Who |
+| --- | --- | --- |
+| GET | `/.well-known/selfchat` | anyone: protocol version, modes, features |
+| GET | `/v1/health` | anyone |
+| POST | `/v1/pair` | a device with a one-time code |
+| POST | `/v1/mailbox` | anyone: deposit an envelope for an owner |
+| GET | `/v1/mailbox` | owner's devices |
+| POST | `/v1/mailbox/ack` | owner's devices |
+| PUT | `/v1/blobs/{blake3}` | owner's devices |
+| GET | `/v1/blobs/{blake3}` | anyone with the hash (ciphertext) |
+| PUT, GET | `/v1/backup` | owner's devices |
+
+Owner requests are signed by the device key and carry the device's
+certificate (`x-selfchat-cert`, `x-selfchat-time`, `x-selfchat-sig`); see
+`selfchat_proto::auth`. No passwords or sessions.
+
+## Develop
+
+```sh
+cargo test --workspace
+cargo run -p selfchat-proto --features specta --bin export-api-types   # regenerate TS types
+```
+
+Protocol changes land here first. The app pins `selfchat-proto` and
+`selfchat-node` by Git tag and follows with a pull request that bumps them.

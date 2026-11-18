@@ -1,0 +1,27 @@
+//! selfchat-proto: everything the app and servers must agree on.
+//!
+//! - identity and device keys ([`identity`]) and friend links ([`friend_link`])
+//! - signed HTTP requests from a device ([`auth`])
+//! - envelopes that carry MLS ciphertext to a personal node ([`envelope`])
+//! - the signed event log spaces are built on ([`event`])
+//! - pairing an app with a personal node ([`pairing`])
+//! - `/.well-known/selfchat` and the server API types ([`api`])
+//!
+//! Changes here land first, then the app bumps its pinned version. Servers
+//! and apps support the current and previous [`PROTOCOL_VERSION`].
+
+pub mod api;
+pub mod auth;
+pub mod envelope;
+pub mod error;
+pub mod event;
+pub mod friend_link;
+pub mod identity;
+pub mod pairing;
+
+pub use error::{Error, Result};
+
+/// Bumped on any breaking change to the wire formats in this crate.
+pub const PROTOCOL_VERSION: u32 = 1;
+/// The oldest protocol version this build still speaks.
+pub const MIN_PROTOCOL_VERSION: u32 = 1;

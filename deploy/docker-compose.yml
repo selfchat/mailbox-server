@@ -1,0 +1,36 @@
+# selfchat personal node with automatic HTTPS.
+#
+#   SELFCHAT_DOMAIN=node.example.com docker compose up -d
+#   docker compose exec selfchat selfchat-server pair --public-url https://node.example.com
+#
+# Community servers (phase 2) add LiveKit for voice rooms here.
+
+services:
+  selfchat:
+    image: ghcr.io/selfchat/server:latest
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    restart: unless-stopped
+    volumes:
+      - selfchat-data:/var/lib/selfchat
+    expose:
+      - "7480"
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      SELFCHAT_DOMAIN: ${SELFCHAT_DOMAIN:?Set SELFCHAT_DOMAIN to this server's domain name}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+    depends_on:
+      - selfchat
+
+volumes:
+  selfchat-data:
+  caddy-data:

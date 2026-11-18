@@ -1,0 +1,32 @@
+[package]
+name = "selfchat-proto"
+description = "The selfchat protocol: identity and device keys, envelopes, signed event log, records and API types"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[features]
+default = []
+# Derive specta::Type so API types can be exported to TypeScript.
+specta = ["dep:specta", "dep:specta-typescript", "specta/serde_json"]
+
+[[bin]]
+name = "export-api-types"
+required-features = ["specta"]
+
+[dependencies]
+base64.workspace = true
+blake3.workspace = true
+ed25519-dalek.workspace = true
+hex.workspace = true
+rand.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+bip39 = "2"
+hkdf = "0.12"
+zeroize = { version = "1", features = ["derive"] }
+specta = { workspace = true, optional = true }
+specta-typescript = { workspace = true, optional = true }
