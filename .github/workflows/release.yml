@@ -1,0 +1,37 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  api-types:
+    name: Publish @selfchat/server-api
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: https://npm.pkg.github.com
+          scope: "@selfchat"
+      - name: Set the package version from the tag
+        working-directory: packages/server-api
+        run: npm version --no-git-tag-version "${GITHUB_REF_NAME#v}"
+      - run: npm publish
+        working-directory: packages/server-api
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  release:
+    name: GitHub release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: gh release create "$GITHUB_REF_NAME" --generate-notes --title "selfchat-server $GITHUB_REF_NAME"
+        env:
+          GH_TOKEN: ${{ github.token }}

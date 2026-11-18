@@ -19,6 +19,10 @@ pub struct FriendLink {
     pub device: IdentityId,
     pub name: String,
     pub created_at: i64,
+    /// Where the device could be reached when the link was made: a relay
+    /// URL. Only a hint for connecting faster, so it isn't signed; the
+    /// connection itself is authenticated by the device key.
+    pub relay: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -29,6 +33,8 @@ struct Wire {
     name: String,
     ts: i64,
     sig: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    relay: Option<String>,
 }
 
 fn signed_bytes(id: &str, dev: &str, name: &str, ts: i64) -> Vec<u8> {
@@ -36,6 +42,11 @@ fn signed_bytes(id: &str, dev: &str, name: &str, ts: i64) -> Vec<u8> {
 }
 
 pub fn encode(identity: &Identity, device: &DeviceKey, name: &str, created_at: i64) -> String {
+    encode_with_relay(identity, device, name, created_at, None)
+}
+
+/// Like [`encode`], with a relay hint for a faster first connection.
+pub fn encode_with_relay(identity: &Identity, device: &DeviceKey, name: &str, created_at: i64, relay: Option<&str>) -> String {
     let id = identity.id().encode();
     let dev = device.public().encode();
     let name: String = name.chars().take(MAX_NAME_LEN).collect();
@@ -47,6 +58,7 @@ pub fn encode(identity: &Identity, device: &DeviceKey, name: &str, created_at: i
         name,
         ts: created_at,
         sig: B64.encode(sig.to_bytes()),
+        relay: relay.filter(|r| r.len() <= 200 && r.starts_with("https://")).map(str::to_owned),
     };
     let json = serde_json::to_vec(&wire).expect("wire struct serializes");
     format!("{SCHEME_PREFIX}{}", B64.encode(json))
@@ -73,6 +85,7 @@ pub fn decode(input: &str) -> Result<FriendLink> {
         device,
         name: wire.name,
         created_at: wire.ts,
+        relay: wire.relay.filter(|r| r.len() <= 200 && r.starts_with("https://")),
     })
 }
 
@@ -91,6 +104,9 @@ mod tests {
         assert_eq!(parsed.identity, id.id());
         assert_eq!(parsed.device, dev.public());
         assert_eq!(parsed.name, "Thando");
+        assert_eq!(parsed.relay, None);
+        let hinted = encode_with_relay(&id, &dev, "Thando", 42, Some("https://relay.example/"));
+        assert_eq!(decode(&hinted).unwrap().relay.as_deref(), Some("https://relay.example/"));
         // Payload alone works too.
         assert_eq!(decode(&link[SCHEME_PREFIX.len()..]).unwrap(), parsed);
     }

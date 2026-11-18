@@ -1,0 +1,177 @@
+//! Device-to-device messaging: the protocol apps speak over iroh.
+//!
+//! Every request travels on its own QUIC bi-stream under [`ALPN`]: the
+//! sender writes one length-prefixed JSON [`Request`] and the receiver
+//! answers with one [`Response`]. iroh authenticates the sending device by
+//! its endpoint key; each request also carries the device's certificate so
+//! the receiver learns which identity it belongs to, and the receiver checks
+//! that the certificate names the device that connected.
+//!
+//! Messages themselves are MLS (RFC 9420). A DM is a group of two people and
+//! every device is a member. MLS bytes are carried as base64.
+//!
+//! 1. To start a chat, the creator asks each member device for a fresh key
+//!    package ([`Request::KeyPackage`]).
+//! 2. It adds them to a new group and sends each a [`Request::Welcome`]
+//!    with the chat's details.
+//! 3. After that, commits and application messages go out as
+//!    [`Request::Mls`], in order, to every other member device.
+//!
+//! Application messages decrypt to an [`AppMessage`].
+
+use base64::{engine::general_purpose::STANDARD as B64, Engine};
+use serde::{Deserialize, Serialize};
+
+use crate::error::{Error, Result};
+use crate::identity::DeviceCert;
+
+/// ALPN for device-to-device messaging, version 1.
+pub const ALPN: &[u8] = b"selfchat/dm/1";
+
+/// Largest frame either side accepts.
+pub const MAX_FRAME: usize = 1024 * 1024;
+
+/// MLS ciphersuite for all selfchat groups:
+/// MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519 (0x0001). Ed25519 matches
+/// identity and device keys, so a device's MLS signature key is its device key.
+pub const MLS_CIPHERSUITE: u16 = 0x0001;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum Request {
+    /// "I'm online." Sent to friends' devices on start, so anything queued
+    /// for this device goes out straight away.
+    Ping { from: DeviceCert },
+    /// "Send me a key package so I can add you to a chat."
+    KeyPackage { from: DeviceCert },
+    /// "You've been added to a chat." Carries the MLS Welcome, which
+    /// includes the ratchet tree.
+    #[serde(rename_all = "camelCase")]
+    Welcome { from: DeviceCert, welcome: String, chat: ChatInfo },
+    /// A commit or application message for a group, MLS-serialized.
+    #[serde(rename_all = "camelCase")]
+    Mls { from: DeviceCert, group: String, message: String },
+}
+
+impl Request {
+    pub fn from(&self) -> &DeviceCert {
+        match self {
+            Self::Ping { from } | Self::KeyPackage { from } | Self::Welcome { from, .. } | Self::Mls { from, .. } => from,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum Response {
+    #[serde(rename_all = "camelCase")]
+    KeyPackage { key_package: String },
+    /// Accepted. For [`Request::Mls`] this is the delivery receipt.
+    Ok,
+    /// Refused or failed. `retry` says whether sending again later may work.
+    Error { message: String, retry: bool },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ChatKind {
+    Direct,
+    Group,
+}
+
+/// What a new member needs to show the chat: its kind, title and people.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatInfo {
+    /// The chat's id, shared by every member. For a DM it is derived from
+    /// both identities, so both sides land in the same chat.
+    pub id: String,
+    pub kind: ChatKind,
+    pub title: Option<String>,
+    pub members: Vec<MemberInfo>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemberInfo {
+    pub identity: String,
+    pub name: String,
+    pub color: String,
+}
+
+/// The plaintext of an MLS application message.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "camelCase")]
+pub enum AppMessage {
+    /// A text message. `id` is chosen by the sender so every device stores
+    /// the same id.
+    #[serde(rename_all = "camelCase")]
+    Text { id: String, body: String, sent_at: i64 },
+    /// "I've read everything up to this time."
+    #[serde(rename_all = "camelCase")]
+    Read { up_to: i64 },
+    /// The sender's current name and colour.
+    Profile { name: String, color: String },
+    /// The chat's title or members changed.
+    Chat { info: ChatInfo },
+}
+
+pub fn encode_bytes(bytes: &[u8]) -> String {
+    B64.encode(bytes)
+}
+
+pub fn decode_bytes(s: &str) -> Result<Vec<u8>> {
+    B64.decode(s).map_err(|_| Error::BadEnvelope)
+}
+
+/// Serializes a value as one frame: a 4-byte big-endian length, then JSON.
+pub fn encode_frame<T: Serialize>(value: &T) -> Result<Vec<u8>> {
+    let json = serde_json::to_vec(value).map_err(|_| Error::BadEnvelope)?;
+    if json.len() > MAX_FRAME {
+        return Err(Error::TooLarge);
+    }
+    let mut out = Vec::with_capacity(4 + json.len());
+    out.extend_from_slice(&(json.len() as u32).to_be_bytes());
+    out.extend_from_slice(&json);
+    Ok(out)
+}
+
+/// Reads the length prefix of a frame.
+pub fn frame_len(header: [u8; 4]) -> Result<usize> {
+    let len = u32::from_be_bytes(header) as usize;
+    if len > MAX_FRAME {
+        return Err(Error::TooLarge);
+    }
+    Ok(len)
+}
+
+pub fn decode_frame_body<T: for<'de> Deserialize<'de>>(body: &[u8]) -> Result<T> {
+    serde_json::from_slice(body).map_err(|_| Error::BadEnvelope)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::identity::{DeviceKey, RecoveryWords};
+
+    #[test]
+    fn frames_round_trip() {
+        let cert = RecoveryWords::generate().identity().certify(&DeviceKey::generate(), 1);
+        let req = Request::Mls { from: cert, group: "ab".into(), message: encode_bytes(b"mls") };
+        let frame = encode_frame(&req).unwrap();
+        let len = frame_len(frame[..4].try_into().unwrap()).unwrap();
+        assert_eq!(len, frame.len() - 4);
+        let back: Request = decode_frame_body(&frame[4..]).unwrap();
+        assert_eq!(back, req);
+        assert!(frame_len(((MAX_FRAME + 1) as u32).to_be_bytes()).is_err());
+    }
+
+    #[test]
+    fn app_messages_are_tagged() {
+        let m = AppMessage::Text { id: "1".into(), body: "hi".into(), sent_at: 5 };
+        let json = serde_json::to_string(&m).unwrap();
+        assert_eq!(json, r#"{"t":"text","id":"1","body":"hi","sentAt":5}"#);
+        let r: Response = serde_json::from_str(r#"{"type":"ok"}"#).unwrap();
+        assert_eq!(r, Response::Ok);
+    }
+}
