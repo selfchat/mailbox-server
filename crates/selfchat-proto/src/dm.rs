@@ -357,9 +357,9 @@ mod profile_tests {
 
     #[test]
     fn profile_without_avatar_reads_as_none() {
-        let old = r##"{"t":"profile","name":"Adam","color":"#c8f542"}"##;
+        let old = r##"{"t":"profile","name":"Alice","color":"#c8f542"}"##;
         let m: AppMessage = serde_json::from_str(old).unwrap();
-        assert_eq!(m, AppMessage::Profile { name: "Adam".into(), color: "#c8f542".into(), avatar: None });
+        assert_eq!(m, AppMessage::Profile { name: "Alice".into(), color: "#c8f542".into(), avatar: None });
         let json = serde_json::to_string(&m).unwrap();
         assert!(!json.contains("avatar"));
     }

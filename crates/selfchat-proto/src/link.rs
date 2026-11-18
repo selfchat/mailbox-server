@@ -96,7 +96,7 @@ pub enum LinkRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum LinkResponse {
-    /// The new device's name, to show "Added Adam's laptop".
+    /// The new device's name, to show "Added Alice's laptop".
     Device { name: String },
     /// The new device is set up: its certificate and key packages
     /// (base64) for the existing device to add it to every chat.
