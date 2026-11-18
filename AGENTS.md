@@ -19,6 +19,17 @@ the two differ, this file wins for agents.
   request first, then a tag. The app's pull request then pins that tag (see
   CONTRIBUTING.md). Never merge a path dependency.
 
+## Releases (selfchat/app)
+
+- Merging a pull request into `main` publishes a release. Don't run
+  `pnpm release` after merging, and don't open several pull requests for
+  one request: each merge is its own release.
+- Every pull request description needs a `## Release notes` section:
+  short bullets for people who use the app, in plain words, no internal
+  names. For example: "- You can set a profile picture in Settings".
+- Label the pull request `release:minor` for a big step, or `no-release`
+  for changes users won't notice (docs, CI).
+
 ## Safety
 
 - Never install or uninstall selfchat builds on a machine where someone uses
