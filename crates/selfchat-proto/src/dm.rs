@@ -55,6 +55,10 @@ pub enum Request {
     /// A commit or application message for a group, MLS-serialized.
     #[serde(rename_all = "camelCase")]
     Mls { from: DeviceCert, group: String, message: String },
+    /// "I'm typing in this chat" (or I stopped). Like presence, sent
+    /// straight to devices already connected and never stored or relayed.
+    /// Expires on its own after a few seconds without a refresh.
+    Typing { from: DeviceCert, chat: String, typing: bool },
 }
 
 impl Request {
@@ -64,7 +68,8 @@ impl Request {
             | Self::Presence { from, .. }
             | Self::KeyPackage { from }
             | Self::Welcome { from, .. }
-            | Self::Mls { from, .. } => from,
+            | Self::Mls { from, .. }
+            | Self::Typing { from, .. } => from,
         }
     }
 }
