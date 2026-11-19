@@ -83,6 +83,17 @@ keep_days = 30           # or: keep_forever = true
 when_full = "refuse"     # or "delete-oldest"
 ```
 
+## Limits on strangers
+
+Anyone may leave mail for you (envelopes don't say who sent them), so the
+node limits how fast each sender can: 120 messages a minute per address or
+device, with short bursts allowed. Asking for chat keys and trying pairing
+codes are limited too. Senders over the limit are told to wait. With
+Docker, the node trusts the address Caddy passes on.
+
+To go further, your app can limit deposits to your friends' devices only.
+Mail from anything else, and every deposit over HTTP, is then refused.
+
 ## Settings
 
 Every setting has a default. Flags and environment variables:

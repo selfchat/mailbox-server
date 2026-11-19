@@ -19,6 +19,7 @@ use selfchat_proto::identity::DeviceCert;
 use selfchat_proto::mailbox::{MailboxStatus, SignedCommand};
 use serde::Deserialize;
 
+use crate::limits::Action;
 use crate::{now_ms, Node, NodeError};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -39,6 +40,8 @@ impl From<NodeError> for ApiError {
             NodeError::BadCert => StatusCode::UNAUTHORIZED,
             NodeError::UnknownRecipient | NodeError::NotHeld => StatusCode::NOT_FOUND,
             NodeError::Replayed => StatusCode::CONFLICT,
+            NodeError::RateLimited => StatusCode::TOO_MANY_REQUESTS,
+            NodeError::NotAllowed => StatusCode::FORBIDDEN,
             NodeError::Auth(_) => StatusCode::UNAUTHORIZED,
             NodeError::BadPairingCode => StatusCode::FORBIDDEN,
             NodeError::Full => StatusCode::INSUFFICIENT_STORAGE,
@@ -61,6 +64,38 @@ impl From<AuthError> for ApiError {
 }
 
 type ApiResult<T> = Result<T, ApiError>;
+
+/// Who sent a request, for the abuse limits: the client's IP address. Behind
+/// a proxy on the same machine (Caddy in the Docker setup), the address it
+/// passes in `X-Forwarded-For`. Serve the router with
+/// `into_make_service_with_connect_info::<SocketAddr>()`; without it every
+/// request counts as one sender.
+pub struct Sender(pub String);
+
+impl<S: Send + Sync> axum::extract::FromRequestParts<S> for Sender {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(parts: &mut axum::http::request::Parts, _: &S) -> Result<Self, Self::Rejection> {
+        let peer = parts.extensions.get::<axum::extract::ConnectInfo<std::net::SocketAddr>>().map(|c| c.0.ip());
+        let forwarded = || {
+            let v = parts.headers.get("x-forwarded-for")?.to_str().ok()?;
+            v.split(',').next_back()?.trim().parse::<std::net::IpAddr>().ok()
+        };
+        let ip = match peer {
+            Some(p) if p.is_loopback() || is_private(&p) => forwarded().unwrap_or(p),
+            other => other.unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)),
+        };
+        Ok(Self(ip.to_string()))
+    }
+}
+
+/// A proxy on a private network (a Docker bridge) counts as local.
+fn is_private(ip: &std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => v4.is_private(),
+        std::net::IpAddr::V6(_) => false,
+    }
+}
 
 pub fn router(node: Node) -> Router {
     let blob_limit = node.config().max_blob_bytes as usize;
@@ -121,13 +156,15 @@ async fn health() -> Json<Health> {
     Json(Health { ok: true, version: VERSION.into() })
 }
 
-async fn pair(State(node): State<Node>, Json(req): Json<PairRequest>) -> ApiResult<Json<PairResponse>> {
+async fn pair(State(node): State<Node>, Sender(from): Sender, Json(req): Json<PairRequest>) -> ApiResult<Json<PairResponse>> {
+    node.allow(Action::Pair, &from)?;
     let owner = node.pair(&req.code, &req.cert).await?;
     Ok(Json(PairResponse { owner }))
 }
 
-async fn deposit(State(node): State<Node>, Json(env): Json<Envelope>) -> ApiResult<(StatusCode, Json<DepositResponse>)> {
-    let id = node.deposit(&env).await?;
+async fn deposit(State(node): State<Node>, Sender(from): Sender, Json(env): Json<Envelope>) -> ApiResult<(StatusCode, Json<DepositResponse>)> {
+    node.allow(Action::Deposit, &from)?;
+    let id = node.deposit_from(&env, None).await?;
     Ok((StatusCode::ACCEPTED, Json(DepositResponse { id })))
 }
 

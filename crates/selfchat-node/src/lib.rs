@@ -16,6 +16,7 @@ pub mod iroh_api;
 
 pub mod files;
 mod legacy;
+pub mod limits;
 pub mod mailbox;
 pub mod vault;
 
@@ -60,6 +61,10 @@ pub enum NodeError {
     BadUpload(u64),
     #[error("This personal node can't do that yet. Update it to the latest version.")]
     Unsupported,
+    #[error("Too many requests. Wait a minute and try again.")]
+    RateLimited,
+    #[error("This mailbox only takes mail from devices its owner chose.")]
+    NotAllowed,
     #[error("This mailbox doesn't hold mail for that inbox.")]
     NotHeld,
     #[error("That change was signed before the last one. Try again.")]
@@ -89,7 +94,8 @@ impl NodeError {
         Some(match self {
             Self::Full => ErrorCode::Full,
             Self::NotHeld | Self::UnknownRecipient => ErrorCode::NotHeld,
-            Self::NotPaired => ErrorCode::NotAllowed,
+            Self::NotPaired | Self::NotAllowed => ErrorCode::NotAllowed,
+            Self::RateLimited => ErrorCode::RateLimited,
             Self::Replayed => ErrorCode::Replayed,
             _ => return None,
         })
@@ -117,6 +123,8 @@ pub struct NodeConfig {
     pub max_backup_bytes: u64,
     /// How long a pairing code stays valid.
     pub pairing_ttl_ms: i64,
+    /// What each sender may do without being an owner, per minute.
+    pub rate_limits: limits::RateLimits,
 }
 
 impl NodeConfig {
@@ -129,6 +137,7 @@ impl NodeConfig {
             max_mail_bytes_per_owner: 512 * 1024 * 1024,
             max_backup_bytes: 4 * 1024 * 1024 * 1024,
             pairing_ttl_ms: 15 * 60 * 1000,
+            rate_limits: limits::RateLimits::default(),
         }
     }
 }
@@ -156,6 +165,7 @@ struct Inner {
     db: SqlitePool,
     cfg: NodeConfig,
     vault: Vault,
+    limiter: limits::Limiter,
 }
 
 fn valid_hash(hash: &str) -> bool {
@@ -179,7 +189,8 @@ impl Node {
         if vault.unkeyed {
             tracing::warn!("no storage key set: the node's data folder isn't encrypted at rest");
         }
-        let node = Self { inner: Arc::new(Inner { db, cfg, vault }) };
+        let limiter = limits::Limiter::new(cfg.rate_limits);
+        let node = Self { inner: Arc::new(Inner { db, cfg, vault, limiter }) };
         match node.meta(META_VAULT_CHECK).await? {
             Some(check) if check != node.vault().check_value() => return Err(NodeError::WrongKey),
             Some(_) => {}
@@ -209,6 +220,16 @@ impl Node {
 
     pub(crate) fn device_tag(&self, device: &str) -> String {
         self.vault().tag("device", device)
+    }
+
+    /// Counts one request from `sender` (an IP address or endpoint id)
+    /// against the abuse limits.
+    pub fn allow(&self, action: limits::Action, sender: &str) -> Result<()> {
+        if self.inner.limiter.allow(action, sender) {
+            Ok(())
+        } else {
+            Err(NodeError::RateLimited)
+        }
     }
 
     // Pairing ----------------------------------------------------------------
@@ -423,6 +444,17 @@ impl Node {
             .execute(self.db())
             .await?;
         Ok(id)
+    }
+
+    /// [`Self::deposit`] from a sender on the network: `device` is the
+    /// connecting device over iroh, or None over HTTP. If the owner limited
+    /// deposits to chosen devices, anything else is refused.
+    pub async fn deposit_from(&self, env: &Envelope, device: Option<&str>) -> Result<String> {
+        let only = self.limits().await?.only_from;
+        if !only.is_empty() && !device.is_some_and(|d| only.iter().any(|o| o == d)) {
+            return Err(NodeError::NotAllowed);
+        }
+        self.deposit(env).await
     }
 
     /// Mail this device hasn't acknowledged yet, oldest first.

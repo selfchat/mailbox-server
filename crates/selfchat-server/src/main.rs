@@ -244,7 +244,7 @@ async fn run(cli: &Cli, args: RunArgs) -> Result<()> {
         .await
         .with_context(|| format!("couldn't listen on {}. Is something else using that port?", args.listen))?;
     tracing::info!(data = %data_dir.display(), "personal node listening on {}", args.listen);
-    axum::serve(listener, app)
+    axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
         .with_graceful_shutdown(async {
             let _ = tokio::signal::ctrl_c().await;
             tracing::info!("shutting down");

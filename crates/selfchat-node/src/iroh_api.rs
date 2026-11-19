@@ -17,6 +17,7 @@ use selfchat_proto::identity::{DeviceCert, IdentityId};
 use selfchat_proto::node::{self, NodeRequest, NodeResponse};
 use tokio::task::JoinHandle;
 
+use crate::limits::Action;
 use crate::{Node, NodeError};
 
 /// The relay the node uses, kept in node_meta for the `pair` command.
@@ -158,11 +159,13 @@ pub async fn handle(node: &Node, remote: &str, req: NodeRequest) -> NodeResponse
                 features: crate::FEATURES.iter().map(|f| f.to_string()).collect(),
             },
             NodeRequest::Pair { code, cert } => {
+                node.allow(Action::Pair, remote)?;
                 check_cert(&cert, remote)?;
                 NodeResponse::Paired { owner: node.pair(&code, &cert).await? }
             }
             NodeRequest::Deposit { envelope } => {
-                node.deposit(&envelope).await?;
+                node.allow(Action::Deposit, remote)?;
+                node.deposit_from(&envelope, Some(remote)).await?;
                 NodeResponse::Ok
             }
             NodeRequest::Fetch { cert, limit } => {
@@ -182,6 +185,7 @@ pub async fn handle(node: &Node, remote: &str, req: NodeRequest) -> NodeResponse
                 NodeResponse::Ok
             }
             NodeRequest::ClaimKeyPackages { identity } => {
+                node.allow(Action::ClaimKeyPackages, remote)?;
                 if IdentityId::decode(&identity).is_none() {
                     return Err(NodeError::UnknownRecipient);
                 }
