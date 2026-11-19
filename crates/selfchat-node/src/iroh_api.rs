@@ -200,6 +200,9 @@ pub async fn handle(node: &Node, remote: &str, req: NodeRequest) -> NodeResponse
             }
             NodeRequest::GetBlob { id, offset } => {
                 let (data, total) = node.read_blob(&id, offset, node::PART_BYTES).await?;
+                if offset + data.len() as u64 >= total {
+                    node.blob_read_done(&id, remote).await?;
+                }
                 NodeResponse::Part { data: selfchat_proto::dm::encode_bytes(&data), total, updated_at: None }
             }
             NodeRequest::PutBackup { cert, offset, data, total } => {
@@ -228,6 +231,21 @@ pub async fn handle(node: &Node, remote: &str, req: NodeRequest) -> NodeResponse
                 check_cert(&command.cert, remote)?;
                 node.owner_command(&command).await?;
                 NodeResponse::Ok
+            }
+            NodeRequest::ListBackups { cert } => {
+                check_cert(&cert, remote)?;
+                let owner = node.authorize(&cert).await?;
+                NodeResponse::Backups { backups: node.list_backups(&owner).await? }
+            }
+            NodeRequest::GetBackupAt { cert, at, offset } => {
+                check_cert(&cert, remote)?;
+                let owner = node.authorize(&cert).await?;
+                let (data, info) = node.read_backup_at(&owner, at, offset, node::PART_BYTES).await?;
+                NodeResponse::Part {
+                    data: selfchat_proto::dm::encode_bytes(&data),
+                    total: info.size,
+                    updated_at: Some(info.updated_at),
+                }
             }
             NodeRequest::Status { cert } => {
                 check_cert(&cert, remote)?;

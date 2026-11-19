@@ -104,7 +104,7 @@ impl NodeError {
 }
 
 /// What this node can do, for `Info` and `/.well-known/selfchat`.
-pub const FEATURES: &[&str] = &["mailbox", "blobs", "backup", "inbox", "status"];
+pub const FEATURES: &[&str] = &["mailbox", "blobs", "backup", "inbox", "status", "backups"];
 
 #[derive(Debug, Clone)]
 pub struct NodeConfig {
@@ -122,6 +122,8 @@ pub struct NodeConfig {
     /// Mail held per person before new mail is refused.
     pub max_mail_bytes_per_owner: u64,
     pub max_backup_bytes: u64,
+    /// How many of each owner's backups are kept, newest first.
+    pub backups_kept: usize,
     /// How long a pairing code stays valid.
     pub pairing_ttl_ms: i64,
     /// What each sender may do without being an owner, per minute.
@@ -137,6 +139,7 @@ impl NodeConfig {
             max_blob_bytes: 2 * 1024 * 1024 * 1024,
             max_mail_bytes_per_owner: 512 * 1024 * 1024,
             max_backup_bytes: 4 * 1024 * 1024 * 1024,
+            backups_kept: 3,
             pairing_ttl_ms: 15 * 60 * 1000,
             rate_limits: limits::RateLimits::default(),
         }
@@ -625,6 +628,67 @@ impl Node {
         Ok((files::read_sealed_at(self.vault(), &path, offset, max).await?, size))
     }
 
+    /// When a new file expires: after the owner's file keep-for (the node's
+    /// configured time until an owner sets one), or never.
+    async fn file_expiry(&self, now: i64) -> Result<Option<i64>> {
+        Ok(match self.stored_settings().await? {
+            Some(s) => s.limits.file_keep.as_ms().map(|ms| now + ms),
+            None => Some(now + self.inner.cfg.mail_ttl_ms),
+        })
+    }
+
+    /// `reader` (a device id, or an address over HTTP) has downloaded all
+    /// of a file. Once as many readers as the file has recipients have, it
+    /// is deleted.
+    pub async fn blob_read_done(&self, hash: &str, reader: &str) -> Result<()> {
+        let tag = self.vault().tag("blob", hash);
+        sqlx::query("INSERT OR IGNORE INTO blob_reads (blob, reader) SELECT tag, ? FROM blobs WHERE tag = ?")
+            .bind(self.vault().tag("reader", reader))
+            .bind(&tag)
+            .execute(self.db())
+            .await?;
+        self.drop_blob_if_done(&tag).await
+    }
+
+    async fn drop_blob_if_done(&self, tag: &str) -> Result<()> {
+        let done = sqlx::query(
+            "SELECT 1 FROM blobs b WHERE b.tag = ?1 AND b.recipients IS NOT NULL
+               AND (SELECT COUNT(*) FROM blob_reads r WHERE r.blob = b.tag) >= b.recipients",
+        )
+        .bind(tag)
+        .fetch_optional(self.db())
+        .await?;
+        if done.is_some() {
+            self.drop_blob_tag(tag).await?;
+        }
+        Ok(())
+    }
+
+    async fn drop_blob_tag(&self, tag: &str) -> Result<()> {
+        remove_if_exists(&self.blob_path(tag)).await?;
+        sqlx::query("DELETE FROM blobs WHERE tag = ?").bind(tag).execute(self.db()).await?;
+        Ok(())
+    }
+
+    /// Delete a file once this many devices have downloaded all of it.
+    pub(crate) async fn set_file_recipients(&self, hash: &str, devices: u32) -> Result<()> {
+        let tag = self.vault().tag("blob", hash);
+        let n = sqlx::query("UPDATE blobs SET recipients = ? WHERE tag = ?")
+            .bind(devices as i64)
+            .bind(&tag)
+            .execute(self.db())
+            .await?
+            .rows_affected();
+        if n == 0 {
+            return Err(NodeError::NotFound);
+        }
+        self.drop_blob_if_done(&tag).await
+    }
+
+    pub(crate) async fn drop_file(&self, hash: &str) -> Result<()> {
+        self.drop_blob_tag(&self.vault().tag("blob", hash)).await
+    }
+
     /// Stores part of the owner's backup; replaces the old one once complete.
     pub async fn put_backup_part(&self, identity: &str, offset: u64, data: &[u8], total: u64) -> Result<Option<BackupInfo>> {
         if total > self.inner.cfg.max_backup_bytes {
@@ -652,7 +716,8 @@ impl Node {
         self.inner.cfg.data_dir.join("backups").join(format!("{tag}.backup"))
     }
 
-    /// Stores a new encrypted backup for the owner, keeping only the latest.
+    /// Stores a new encrypted backup for the owner, keeping the newest few
+    /// ([`NodeConfig::backups_kept`]).
     pub async fn put_backup(&self, identity: &str, bytes: &[u8]) -> Result<BackupInfo> {
         if bytes.len() as u64 > self.inner.cfg.max_backup_bytes {
             return Err(NodeError::TooLarge);
@@ -670,7 +735,7 @@ impl Node {
             .bind(info.size as i64)
             .execute(self.db())
             .await?;
-        self.prune_backups(&owner, 1).await?;
+        self.prune_backups(&owner, self.inner.cfg.backups_kept.max(1)).await?;
         Ok(info)
     }
 
@@ -696,6 +761,24 @@ impl Node {
                 .await?;
         }
         Ok(())
+    }
+
+    /// The owner's kept backups, newest first.
+    pub async fn list_backups(&self, identity: &str) -> Result<Vec<BackupInfo>> {
+        self.backups_of(&self.owner_tag(identity)).await
+    }
+
+    /// One kept backup, by when it was made: its path and info.
+    pub async fn backup_at(&self, identity: &str, at: i64) -> Result<(PathBuf, BackupInfo)> {
+        let owner = self.owner_tag(identity);
+        let info = self.backups_of(&owner).await?.into_iter().find(|b| b.updated_at == at).ok_or(NodeError::NotFound)?;
+        Ok((self.backup_path(&owner, at), info))
+    }
+
+    /// Up to `max` bytes of one kept backup from `offset`.
+    pub async fn read_backup_at(&self, identity: &str, at: i64, offset: u64, max: usize) -> Result<(Vec<u8>, BackupInfo)> {
+        let (path, info) = self.backup_at(identity, at).await?;
+        Ok((files::read_sealed_at(self.vault(), &path, offset, max).await?, info))
     }
 
     /// The owner's latest backup: its path and info.
@@ -794,7 +877,7 @@ impl BlobWriter {
         .bind(&self.owner)
         .bind(self.size as i64)
         .bind(now)
-        .bind(now + self.node.inner.cfg.mail_ttl_ms)
+        .bind(self.node.file_expiry(now).await?)
         .execute(self.node.db())
         .await?;
         Ok(self.size)

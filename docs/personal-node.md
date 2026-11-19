@@ -35,8 +35,9 @@ Caddy gets an HTTPS certificate for your domain automatically.
 | Data | How long |
 | --- | --- |
 | Messages for your devices | Until every one of your devices has them, or 30 days |
-| Photos, videos and files you sent | Until your friends' devices have them, or 30 days |
-| Your latest backup | Until a newer one replaces it |
+| Messages for friends you hold mail for | Until their devices have them, or the time you chose |
+| Photos, videos and files you sent | Until every recipient's device has them, or 30 days (you can choose longer, or forever) |
+| Your backups | The last three |
 
 Everything is encrypted on your devices before it arrives. Your recovery
 words unlock it; the node never has them.

@@ -119,6 +119,7 @@ pub fn router(node: Node) -> Router {
             "/v1/backup",
             put(put_backup).get(get_backup).layer(DefaultBodyLimit::max(backup_limit)),
         )
+        .route("/v1/backups", get(list_backups))
         .with_state(node)
 }
 
@@ -252,41 +253,127 @@ async fn put_blob(
     Ok(StatusCode::CREATED)
 }
 
-async fn get_blob(State(node): State<Node>, Path(hash): Path<String>) -> ApiResult<Response> {
+/// Anyone with the hash may download; `Range: bytes=…` fetches part of it.
+/// A download that reaches the end counts toward the file's recipients.
+async fn get_blob(State(node): State<Node>, Path(hash): Path<String>, Sender(from): Sender, headers: HeaderMap) -> ApiResult<Response> {
     let (path, size) = node.blob(&hash).await?;
-    file_response(&node, &path, size).await
+    let range = match headers.get(header::RANGE).and_then(|v| v.to_str().ok()) {
+        None => None,
+        Some(r) => match parse_range(r, size) {
+            Some(range) => Some(range),
+            None => {
+                return Ok((StatusCode::RANGE_NOT_SATISFIABLE, [(header::CONTENT_RANGE, format!("bytes */{size}"))]).into_response());
+            }
+        },
+    };
+    let done = Some((node.clone(), hash, format!("http:{from}")));
+    file_response(&node, &path, size, range, done).await
 }
 
+/// One range, `bytes=a-b`, `bytes=a-` or `bytes=-n`, as (start, end
+/// inclusive). None if it can't be served.
+fn parse_range(header: &str, size: u64) -> Option<(u64, u64)> {
+    let spec = header.trim().strip_prefix("bytes=")?;
+    if spec.contains(',') || size == 0 {
+        return None;
+    }
+    let (a, b) = spec.split_once('-')?;
+    let (start, end) = match (a.trim(), b.trim()) {
+        ("", n) => {
+            let n: u64 = n.parse().ok()?;
+            (size.saturating_sub(n), size - 1)
+        }
+        (a, "") => (a.parse().ok()?, size - 1),
+        (a, b) => (a.parse().ok()?, b.parse::<u64>().ok()?.min(size - 1)),
+    };
+    (start <= end && start < size).then_some((start, end))
+}
 async fn put_backup(State(node): State<Node>, method: Method, uri: Uri, headers: HeaderMap, body: Bytes) -> ApiResult<Json<BackupInfo>> {
     let cert = authenticate(&node, &method, &uri, &headers, &auth::body_digest(&body)).await?;
     Ok(Json(node.put_backup(&cert.identity, &body).await?))
 }
 
-async fn get_backup(State(node): State<Node>, method: Method, uri: Uri, headers: HeaderMap) -> ApiResult<Response> {
+#[derive(Deserialize)]
+struct BackupQuery {
+    /// A kept backup, by when it was made. Leave out for the newest.
+    at: Option<i64>,
+}
+
+async fn get_backup(
+    State(node): State<Node>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    Query(q): Query<BackupQuery>,
+) -> ApiResult<Response> {
     let cert = authenticate(&node, &method, &uri, &headers, &auth::body_digest(b"")).await?;
-    let (path, info) = node.backup(&cert.identity).await?;
-    file_response(&node, &path, info.size).await
+    let (path, info) = match q.at {
+        Some(at) => node.backup_at(&cert.identity, at).await?,
+        None => node.backup(&cert.identity).await?,
+    };
+    file_response(&node, &path, info.size, None, None).await
 }
 
-async fn file_response(node: &Node, path: &std::path::Path, size: u64) -> ApiResult<Response> {
-    let reader = node.reader(path, 0).await?;
-    Ok((
-        [
-            (header::CONTENT_TYPE, "application/octet-stream".to_string()),
-            (header::CONTENT_LENGTH, size.to_string()),
-        ],
-        Body::from_stream(sealed_stream(reader)),
-    )
-        .into_response())
+async fn list_backups(State(node): State<Node>, method: Method, uri: Uri, headers: HeaderMap) -> ApiResult<Json<BackupList>> {
+    let cert = authenticate(&node, &method, &uri, &headers, &auth::body_digest(b"")).await?;
+    Ok(Json(BackupList { backups: node.list_backups(&cert.identity).await? }))
 }
 
-/// Decrypts a stored file in 64 KiB chunks as it's sent.
-fn sealed_stream(reader: crate::files::SealedReader) -> impl futures_util::Stream<Item = std::io::Result<Bytes>> {
-    futures_util::stream::unfold(reader, |mut r| async move {
-        match r.read(64 * 1024).await {
+/// Streams a stored file, or one range of it, decrypting as it goes. When
+/// `done` is given and the response reaches the file's end, that reader has
+/// all of the file.
+async fn file_response(
+    node: &Node,
+    path: &std::path::Path,
+    size: u64,
+    range: Option<(u64, u64)>,
+    done: Option<(Node, String, String)>,
+) -> ApiResult<Response> {
+    let (start, end) = range.unwrap_or((0, size.saturating_sub(1)));
+    let len = if size == 0 { 0 } else { end - start + 1 };
+    let reader = node.reader(path, start).await?;
+    let done = done.filter(|_| start + len >= size);
+    let mut headers = vec![
+        (header::CONTENT_TYPE, "application/octet-stream".to_string()),
+        (header::CONTENT_LENGTH, len.to_string()),
+        (header::ACCEPT_RANGES, "bytes".to_string()),
+    ];
+    let status = if range.is_some() {
+        headers.push((header::CONTENT_RANGE, format!("bytes {start}-{end}/{size}")));
+        StatusCode::PARTIAL_CONTENT
+    } else {
+        StatusCode::OK
+    };
+    let mut response = Body::from_stream(sealed_stream(reader, len, done)).into_response();
+    *response.status_mut() = status;
+    for (k, v) in headers {
+        response.headers_mut().insert(k, v.parse().expect("valid header"));
+    }
+    Ok(response)
+}
+
+/// Decrypts `len` bytes of a stored file in 64 KiB chunks as they're sent.
+fn sealed_stream(
+    reader: crate::files::SealedReader,
+    len: u64,
+    done: Option<(Node, String, String)>,
+) -> impl futures_util::Stream<Item = std::io::Result<Bytes>> {
+    futures_util::stream::unfold((reader, len, done), |(mut r, left, done)| async move {
+        if left == 0 {
+            if let Some((node, hash, reader)) = done {
+                if let Err(e) = node.blob_read_done(&hash, &reader).await {
+                    tracing::warn!(error = %e, "couldn't note a finished download");
+                }
+            }
+            return None;
+        }
+        match r.read((64 * 1024).min(left as usize)).await {
             Ok(buf) if buf.is_empty() => None,
-            Ok(buf) => Some((Ok(Bytes::from(buf)), r)),
-            Err(e) => Some((Err(std::io::Error::other(e.to_string())), r)),
+            Ok(buf) => {
+                let left = left - buf.len() as u64;
+                Some((Ok(Bytes::from(buf)), (r, left, done)))
+            }
+            Err(e) => Some((Err(std::io::Error::other(e.to_string())), (r, 0, None))),
         }
     })
 }
