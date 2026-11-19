@@ -197,6 +197,9 @@ pub enum AppMessage {
     },
     /// Adds (`on`) or removes a reaction to a message.
     React { id: String, emoji: String, on: bool },
+    /// Pins (`on`) or unpins a message for everyone in the chat. In a group
+    /// with an owner, only people who may edit the group can.
+    Pin { id: String, on: bool },
     /// A preview of the first link in one of the author's messages, sent
     /// just after the message so sending never waits on fetching it.
     Embed { id: String, embed: Embed },
@@ -348,6 +351,12 @@ mod tests {
         assert_eq!(json, r#"{"t":"text","id":"1","body":"hi","sentAt":5}"#);
         let r: Response = serde_json::from_str(r#"{"type":"ok"}"#).unwrap();
         assert_eq!(r, Response::Ok);
+    }
+
+    #[test]
+    fn pins_are_tagged() {
+        let m = AppMessage::Pin { id: "1".into(), on: true };
+        assert_eq!(serde_json::to_string(&m).unwrap(), r#"{"t":"pin","id":"1","on":true}"#);
     }
 }
 
