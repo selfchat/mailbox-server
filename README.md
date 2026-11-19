@@ -2,11 +2,12 @@
 
 One Linux binary for selfchat personal nodes and community servers, plus the
 protocol crates the app depends on. The app lives in
-[selfchat/client](https://github.com/selfchat/client).
+[selfchat/app](https://github.com/selfchat/app).
 
 ## Status
 
-Phase 1: personal node mode.
+Personal node mode. Phase 1: Encrypted DMs is done; personal node work now
+continues in Phase 3: Everyday messaging.
 
 | Area | State |
 | --- | --- |
@@ -20,10 +21,12 @@ Phase 1: personal node mode.
 | `@selfchat/server-api` TypeScript types | Done |
 | The node over iroh (`selfchat-proto::node`): reachable by its key with no domain or open port; pairing links carry its iroh id | Done (v0.3.0) |
 | Key package stock per device, so friends can start a chat while you're offline | Done (v0.3.0) |
-| Built-in iroh-relay | Next |
-| Copies between a person's personal nodes, replace a lost node | Milestone 2 |
-| Scheduled backups to OpenDAL destinations (S3, SFTP, WebDAV…) | Milestone 2 |
-| Community servers, push relay, mirrors | Phases 2, 3 and 5 |
+| Built-in iroh-relay | Phase 4: Calls |
+| Copies between a person's personal nodes, replace a lost node | Phase 3: Everyday messaging |
+| Scheduled backups to OpenDAL destinations (S3, SFTP, WebDAV…) | Phase 3: Everyday messaging |
+| Community servers | Phase 5: Spaces |
+| Push relay | Phase 6: Mobile |
+| Mirrors | Resilience |
 
 ## Layout
 
@@ -31,9 +34,9 @@ Phase 1: personal node mode.
 crates/
   selfchat-proto/       Shared protocol: keys, envelopes, signed log, API types
   selfchat-node/        Personal node engine and its HTTP API (also embedded by the app)
-  selfchat-community/   Spaces, rooms, roles, accounts, search, uploads, mirroring (phase 2)
+  selfchat-community/   Spaces, rooms, roles, accounts, search, uploads, mirroring (Phase 5: Spaces)
   selfchat-server/      The binary: CLI, modes, HTTP
-  selfchat-push-relay/  Content-free push relay for Apple and Google (phase 3)
+  selfchat-push-relay/  Content-free push relay for Apple and Google (Phase 6: Mobile)
 migrations/sqlite|postgres
 packages/server-api/    TypeScript API types, published as @selfchat/server-api
 deploy/                 Dockerfile, docker-compose.yml with Caddy, install.sh, systemd unit

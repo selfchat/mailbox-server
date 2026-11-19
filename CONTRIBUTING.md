@@ -5,8 +5,8 @@ These rules apply to every selfchat repository: **selfchat/app**,
 
 ## Picking up work
 
-The roadmap is GitHub milestones called phases (Phase 3: Calls, Phase 4:
-Everyday messaging, and so on), with the same names in selfchat/app and
+The roadmap is GitHub milestones called phases (Phase 3: Everyday messaging,
+Phase 4: Calls, and so on), with the same names in selfchat/app and
 selfchat/server. Each issue sits in the phase that needs it.
 
 - **Assign yourself before you start.** That's how others know it's taken.
