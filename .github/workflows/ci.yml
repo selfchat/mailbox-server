@@ -69,12 +69,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.arch }}-unknown-linux-musl
       - uses: Swatinem/rust-cache@v2
-      - run: cargo build --release -p selfchat-server --locked
+      # The same static build the release publishes.
+      - run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - run: cargo build --release -p selfchat-server --locked --target ${{ matrix.arch }}-unknown-linux-musl
+      - name: It runs
+        run: target/${{ matrix.arch }}-unknown-linux-musl/release/selfchat-server --version
       - uses: actions/upload-artifact@v4
         with:
           name: selfchat-server-${{ matrix.arch }}-linux
-          path: target/release/selfchat-server
+          path: target/${{ matrix.arch }}-unknown-linux-musl/release/selfchat-server
 
-  # PostgreSQL tests, Docker images, crate and npm releases come with
-  # community servers (phase 2).
+  # PostgreSQL tests come with community servers. Releases (binaries,
+  # the public download and the Docker image) are in release.yml.

@@ -8,10 +8,13 @@ Good places for one: a Linux PC that stays on, a Raspberry Pi, a NAS, or a
 small VPS. On Windows or macOS, use **Settings → Personal node → Use this PC
 as my personal node** in the app instead.
 
+Step-by-step for a Raspberry Pi, a NAS or a VPS: [setup.md](setup.md),
+published with each release in selfchat/releases.
+
 ## One command
 
 ```sh
-curl -fsSL https://github.com/selfchat/server/releases/latest/download/install.sh | sh
+curl -fsSL https://github.com/selfchat/releases/releases/download/server-v0.11.0/install.sh | sh
 ```
 
 It installs `selfchat-server`, starts it with your machine, and shows a QR
@@ -21,6 +24,8 @@ The node is reached by its own key over iroh, like your devices, so it works
 behind a home router: no domain, certificate or port forwarding needed.
 
 ## Docker
+
+The image is `ghcr.io/selfchat/server`, for x86-64 and ARM64.
 
 ```sh
 cd deploy

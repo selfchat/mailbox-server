@@ -7,10 +7,10 @@
 
 services:
   selfchat:
+    # The published image, for x86-64 and ARM64. To build from a checkout
+    # of the source instead, add:  build: { context: .., dockerfile: deploy/Dockerfile }
     image: ghcr.io/selfchat/server:latest
-    build:
-      context: ..
-      dockerfile: deploy/Dockerfile
+    container_name: selfchat
     restart: unless-stopped
     volumes:
       - selfchat-data:/var/lib/selfchat
