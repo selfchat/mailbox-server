@@ -40,8 +40,12 @@ impl Default for IrohConfig {
     }
 }
 
+/// How often a node copies from its siblings.
+const SYNC_EVERY: Duration = Duration::from_secs(60);
+
 pub struct NodeEndpoint {
     endpoint: Endpoint,
+    node: Arc<Node>,
     tasks: Vec<JoinHandle<()>>,
 }
 
@@ -73,10 +77,24 @@ impl NodeEndpoint {
 
         let node = Arc::new(node);
         let mut tasks = vec![tokio::spawn(accept_loop(endpoint.clone(), node.clone()))];
+        // Copy mail and backups from the owner's other nodes every minute.
+        let (ep, n) = (endpoint.clone(), node.clone());
+        tasks.push(tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(SYNC_EVERY).await;
+                for sibling in n.siblings().await.unwrap_or_default() {
+                    let Some(id) = IdentityId::decode(&sibling).and_then(|i| EndpointId::from_bytes(&i.0).ok()) else { continue };
+                    if let Err(e) = sync_with(&ep, &n, EndpointAddr::from(id)).await {
+                        tracing::debug!(error = %e, "couldn't copy from a sibling node");
+                    }
+                }
+            }
+        }));
         // Keep the current relay in node_meta so `selfchat-server pair` can
         // put it in the pairing link.
-        let ep = endpoint.clone();
+        let (ep, meta_node) = (endpoint.clone(), node.clone());
         tasks.push(tokio::spawn(async move {
+            let node = meta_node;
             loop {
                 let _ = tokio::time::timeout(Duration::from_secs(15), ep.online()).await;
                 if let Some(url) = ep.addr().relay_urls().next() {
@@ -85,7 +103,7 @@ impl NodeEndpoint {
                 tokio::time::sleep(Duration::from_secs(60)).await;
             }
         }));
-        Ok(Self { endpoint, tasks })
+        Ok(Self { endpoint, node, tasks })
     }
 
     pub fn id(&self) -> EndpointId {
@@ -94,6 +112,12 @@ impl NodeEndpoint {
 
     pub fn addr(&self) -> EndpointAddr {
         self.endpoint.addr()
+    }
+
+    /// Pulls everything new from one sibling now. Returns how many changes
+    /// arrived. The node does this every minute on its own.
+    pub async fn sync_with(&self, sibling: EndpointAddr) -> Result<usize, NodeError> {
+        sync_with(&self.endpoint, &self.node, sibling).await
     }
 
     pub async fn shutdown(self) {
@@ -255,7 +279,18 @@ pub async fn handle(node: &Node, remote: &str, req: NodeRequest) -> NodeResponse
                 check_cert(&cert, remote)?;
                 NodeResponse::MailboxStatus { status: node.mailbox_status(&cert).await? }
             }
-            _ => return Err(NodeError::Unsupported),
+            NodeRequest::SyncPull { after, limit } => {
+                let (changes, next, more) = node.sync_changes(remote, after, limit).await?;
+                NodeResponse::Sync { changes, next, more }
+            }
+            NodeRequest::SyncBackup { identity, at, offset } => {
+                let (data, info) = node.sync_backup_part(remote, &identity, at, offset, node::PART_BYTES).await?;
+                NodeResponse::Part {
+                    data: selfchat_proto::dm::encode_bytes(&data),
+                    total: info.size,
+                    updated_at: Some(info.updated_at),
+                }
+            }
         })
     }
     .await;
@@ -275,4 +310,45 @@ fn part_bytes(data: &str) -> Result<Vec<u8>, NodeError> {
         return Err(NodeError::TooLarge);
     }
     Ok(bytes)
+}
+
+/// One request to another node, answered with one response.
+async fn ask(endpoint: &Endpoint, to: EndpointAddr, req: &NodeRequest) -> Result<NodeResponse, NodeError> {
+    let io = |e: &dyn std::fmt::Display| NodeError::Io(std::io::Error::other(e.to_string()));
+    let conn = endpoint.connect(to, node::ALPN).await.map_err(|e| io(&e))?;
+    let (mut send, mut recv) = conn.open_bi().await.map_err(|e| io(&e))?;
+    send.write_all(&encode_frame(req)?).await.map_err(|e| io(&e))?;
+    send.finish().map_err(|e| io(&e))?;
+    let body = read_frame(&mut recv).await.ok_or_else(|| io(&"no answer"))?;
+    Ok(decode_frame_body(&body)?)
+}
+
+async fn sync_with(endpoint: &Endpoint, node: &Node, sibling: EndpointAddr) -> Result<usize, NodeError> {
+    let name = id_string(&sibling.id);
+    let mut after = node.sync_cursor(&name).await?;
+    let mut count = 0;
+    loop {
+        let (changes, next, more) = match ask(endpoint, sibling.clone(), &NodeRequest::SyncPull { after, limit: 200 }).await? {
+            NodeResponse::Sync { changes, next, more } => (changes, next, more),
+            NodeResponse::Error { message, .. } => return Err(NodeError::Io(std::io::Error::other(message))),
+            _ => return Err(NodeError::Unsupported),
+        };
+        count += changes.len();
+        for wanted in node.apply_sync(&name, changes).await? {
+            let mut bytes = Vec::with_capacity(wanted.info.size as usize);
+            while (bytes.len() as u64) < wanted.info.size {
+                let req = NodeRequest::SyncBackup { identity: wanted.identity.clone(), at: wanted.info.updated_at, offset: bytes.len() as u64 };
+                match ask(endpoint, sibling.clone(), &req).await? {
+                    NodeResponse::Part { data, .. } if !data.is_empty() => bytes.extend(selfchat_proto::dm::decode_bytes(&data)?),
+                    _ => break,
+                }
+            }
+            node.store_synced_backup(&wanted.identity, &wanted.info, &bytes).await?;
+        }
+        after = next;
+        node.set_sync_cursor(&name, after).await?;
+        if !more {
+            return Ok(count);
+        }
+    }
 }

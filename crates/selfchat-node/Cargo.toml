@@ -50,3 +50,7 @@ serde_json.workspace = true
 [[test]]
 name = "iroh_api"
 required-features = ["iroh"]
+
+[[test]]
+name = "sync"
+required-features = ["iroh"]

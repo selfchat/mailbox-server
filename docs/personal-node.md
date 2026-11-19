@@ -95,6 +95,17 @@ keep_days = 30           # or: keep_forever = true
 when_full = "refuse"     # or "delete-oldest"
 ```
 
+## More than one node
+
+Pair a second node (say, one at home and a small VPS) and the app lists
+them as each other's siblings. They copy mail, your backups and your
+mailbox settings to each other every minute over iroh, so one being down
+changes nothing. To replace a lost node, pair a new one: it copies
+everything from the others.
+
+Files you sent aren't copied between nodes; your friends fetch them from
+whichever node has them, or from your devices.
+
 ## Limits on strangers
 
 Anyone may leave mail for you (envelopes don't say who sent them), so the

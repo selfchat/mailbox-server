@@ -122,9 +122,9 @@ impl Node {
                 self.store_settings(&s).await
             }
             OwnerCommand::Unpair { .. } => self.apply_unpair(cmd).await,
+            OwnerCommand::SetSiblings { nodes } => self.set_siblings(nodes).await,
             OwnerCommand::FileRecipients { id, devices } => self.set_file_recipients(id, *devices).await,
             OwnerCommand::DropFile { id } => self.drop_file(id).await,
-            _ => Err(NodeError::Unsupported),
         }
     }
 

@@ -19,6 +19,7 @@ mod legacy;
 pub mod limits;
 pub mod mailbox;
 mod status;
+pub mod sync;
 pub mod vault;
 
 use std::path::PathBuf;
@@ -104,7 +105,7 @@ impl NodeError {
 }
 
 /// What this node can do, for `Info` and `/.well-known/selfchat`.
-pub const FEATURES: &[&str] = &["mailbox", "blobs", "backup", "inbox", "status", "backups"];
+pub const FEATURES: &[&str] = &["mailbox", "blobs", "backup", "inbox", "status", "backups", "sync"];
 
 #[derive(Debug, Clone)]
 pub struct NodeConfig {
@@ -812,6 +813,7 @@ impl Node {
             remove_if_exists(&self.blob_path(tag)).await?;
             sqlx::query("DELETE FROM blobs WHERE tag = ?").bind(tag).execute(self.db()).await?;
         }
+        self.sweep_changes(now).await?;
         sqlx::query("DELETE FROM pairing_codes WHERE expires_at < ?")
             .bind(now - DAY_MS)
             .execute(self.db())
