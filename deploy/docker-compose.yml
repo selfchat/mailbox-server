@@ -16,6 +16,8 @@ services:
       - selfchat-data:/var/lib/selfchat
       # The storage key, kept apart from the data. Back it up.
       - selfchat-key:/etc/selfchat
+      # Daily encrypted backups. Better: send them elsewhere (see docs).
+      - selfchat-backups:/var/lib/selfchat-backups
     expose:
       - "7480"
 
@@ -36,4 +38,5 @@ services:
 volumes:
   selfchat-data:
   selfchat-key:
+  selfchat-backups:
   caddy-data:

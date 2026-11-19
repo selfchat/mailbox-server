@@ -197,6 +197,8 @@ async fn show(node: &Node) -> Result<()> {
 pub struct ConfigFile {
     #[serde(default)]
     pub mailbox: Option<MailboxConfig>,
+    #[serde(default)]
+    pub backup: Option<crate::backup::BackupConfig>,
 }
 
 /// `[mailbox]`: applied each time the server starts, over what the app set.

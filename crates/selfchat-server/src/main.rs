@@ -7,11 +7,13 @@
 //! selfchat-server mailbox show        who this server holds mail for
 //! selfchat-server status              devices, mail waiting, disk
 //! selfchat-server unpair <device>     forget a device
+//! selfchat-server backup now|list|test-restore|restore
 //! selfchat-server migrate --to postgres
 //! ```
 //!
 //! Every setting has a default, so `selfchat-server run` is enough to start.
 
+mod backup;
 mod mailbox;
 
 use std::net::SocketAddr;
@@ -48,6 +50,15 @@ struct Cli {
     #[arg(long, global = true, env = "SELFCHAT_CONFIG")]
     config: Option<PathBuf>,
 
+    /// The age key backups are encrypted to. Keep a copy: restoring needs
+    /// it. Made on first use.
+    #[arg(long, global = true, env = "SELFCHAT_BACKUP_KEY_FILE", default_value = default_backup_key_file())]
+    backup_key_file: PathBuf,
+
+    /// Where backups go when the config file names no destination.
+    #[arg(long, global = true, env = "SELFCHAT_BACKUP_DIR", default_value = default_backup_dir())]
+    backup_dir: PathBuf,
+
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -65,6 +76,9 @@ enum Command {
     /// Forget a device: it can't collect mail or backups until it pairs
     /// again. Give its id, or the start of it shown by `status`.
     Unpair { device: String },
+    /// Back up the whole server, list backups, or check one restores.
+    #[command(subcommand)]
+    Backup(BackupCommand),
     /// Who this server holds mail for, limits and keep-for.
     #[command(subcommand)]
     Mailbox(mailbox::MailboxCommand),
@@ -72,6 +86,28 @@ enum Command {
     Migrate {
         #[arg(long, value_enum)]
         to: Database,
+    },
+}
+
+#[derive(Subcommand)]
+enum BackupCommand {
+    /// Make a backup now and send it to every destination.
+    Now,
+    /// The backups at each destination.
+    List,
+    /// Restore the newest backup into a temporary folder and open it,
+    /// without touching the running server.
+    TestRestore,
+    /// Restore a backup into a new data folder.
+    Restore {
+        /// Which backup (a name from `backup list`); the newest by default.
+        name: Option<String>,
+        /// The new data folder. Must be empty.
+        #[arg(long)]
+        into: PathBuf,
+        /// Where to write the restored storage key.
+        #[arg(long)]
+        key_out: PathBuf,
     },
 }
 
@@ -111,6 +147,39 @@ enum RunMode {
 #[derive(Clone, Copy, ValueEnum)]
 enum Database {
     Postgres,
+}
+
+fn load_config(cli: &Cli) -> Result<mailbox::ConfigFile> {
+    match &cli.config {
+        Some(path) => mailbox::read_config(path, true),
+        None => mailbox::read_config(std::path::Path::new(default_config_file()), false),
+    }
+}
+
+fn backup_setup(cli: &Cli, config: backup::BackupConfig, needs_storage_key: bool) -> Result<backup::Setup> {
+    let storage_key = if needs_storage_key { Some(storage_key(cli)?) } else { None };
+    // Make sure the backup key exists before the first backup needs it.
+    if config.recipient.is_none() {
+        backup::load_or_create_identity(&cli.backup_key_file)
+            .with_context(|| format!("couldn't read or make the backup key {}", cli.backup_key_file.display()))?;
+    }
+    Ok(backup::Setup { config, key_file: cli.backup_key_file.clone(), default_dir: cli.backup_dir.clone(), storage_key })
+}
+
+fn default_backup_key_file() -> &'static str {
+    if cfg!(target_os = "linux") {
+        "/etc/selfchat/backup.age"
+    } else {
+        "./selfchat-backup.age"
+    }
+}
+
+fn default_backup_dir() -> &'static str {
+    if cfg!(target_os = "linux") {
+        "/var/lib/selfchat-backups"
+    } else {
+        "./selfchat-backups"
+    }
 }
 
 fn short(id: &str) -> &str {
@@ -226,6 +295,22 @@ async fn main() -> Result<()> {
     match command {
         Command::Run(args) => run(&cli, args).await,
         Command::Pair(args) => pair(&cli, args).await,
+        Command::Backup(cmd) => {
+            let config = load_config(&cli)?;
+            let needs_key = matches!(cmd, BackupCommand::Now);
+            let setup = backup_setup(&cli, config.backup.unwrap_or_default(), needs_key)?;
+            match cmd {
+                BackupCommand::Now => {
+                    let node = open_node(&cli, None).await?;
+                    let name = backup::run(&node, &setup).await?;
+                    println!("Made {name}.");
+                    Ok(())
+                }
+                BackupCommand::List => backup::list(&setup).await,
+                BackupCommand::TestRestore => backup::test_restore(&setup).await,
+                BackupCommand::Restore { name, into, key_out } => backup::restore(&setup, name.as_deref(), &into, &key_out).await,
+            }
+        }
         Command::Status => status(&open_node(&cli, None).await?).await,
         Command::Unpair { device } => {
             let node = open_node(&cli, None).await?;
@@ -241,6 +326,8 @@ async fn main() -> Result<()> {
         Command::Mailbox(cmd) => mailbox::run(&open_node(&cli, None).await?, cmd).await,
         Command::InitKey => {
             storage_key(&cli)?;
+            backup::load_or_create_identity(&cli.backup_key_file)?;
+            println!("The backup key is in {}. Restoring a backup needs it.", cli.backup_key_file.display());
             println!("The storage key is in {}. Back it up somewhere safe: without it, this server's data can't be read.", cli.storage_key_file.display());
             Ok(())
         }
@@ -268,10 +355,17 @@ async fn run(cli: &Cli, args: RunArgs) -> Result<()> {
         bail!("Community server mode arrives in phase 2. Run with --mode personal-node for now.");
     }
     let node = open_node(cli, Some(args.max_file_mb)).await?;
-    let config = match &cli.config {
-        Some(path) => mailbox::read_config(path, true)?,
-        None => mailbox::read_config(std::path::Path::new(default_config_file()), false)?,
-    };
+    let config = load_config(cli)?;
+    match backup_setup(cli, config.backup.clone().unwrap_or_default(), true) {
+        Ok(setup) => {
+            if setup.every_hours() > 0 {
+                let places: Vec<String> = setup.destinations().iter().map(|d| d.kind.clone()).collect();
+                tracing::info!(every_hours = setup.every_hours(), to = %places.join(", "), "scheduled backups on");
+            }
+            backup::schedule(node.clone(), setup);
+        }
+        Err(e) => tracing::warn!(error = %e, "scheduled backups are off"),
+    }
     if let Some(m) = config.mailbox {
         let limits = m.limits(&node.limits().await?);
         node.apply_command(&selfchat_proto::mailbox::OwnerCommand::SetLimits { limits }).await?;

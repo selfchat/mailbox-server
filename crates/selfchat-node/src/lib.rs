@@ -414,6 +414,14 @@ impl Node {
             .map(|r| r.get(0)))
     }
 
+    /// Writes a consistent copy of the database to `path` while the node
+    /// keeps running, for backups. Its contents stay sealed.
+    pub async fn snapshot_db(&self, path: &std::path::Path) -> Result<()> {
+        let path = path.to_str().ok_or_else(|| NodeError::Io(std::io::Error::other("backup path isn't valid text")))?;
+        sqlx::query("VACUUM INTO ?").bind(path).execute(self.db()).await?;
+        Ok(())
+    }
+
     /// This node's own iroh key, made on first use and kept in its data folder.
     pub async fn node_secret(&self) -> Result<[u8; 32]> {
         let path = self.inner.cfg.data_dir.join("node.key");

@@ -95,6 +95,50 @@ keep_days = 30           # or: keep_forever = true
 when_full = "refuse"     # or "delete-oldest"
 ```
 
+## Backups of the server
+
+The server backs itself up every day to its own disk
+(`/var/lib/selfchat-backups`), keeping the last seven. Each backup is one
+encrypted file holding everything needed to rebuild the server, including
+its storage key. It's encrypted to the server's **backup key**
+(`/etc/selfchat/backup.age`, made by the installer): keep a copy of that
+key somewhere else, because restoring needs it.
+
+A disk dying takes its backups with it, so send them somewhere else too.
+Any of these work, in the config file:
+
+```toml
+[backup]
+every_hours = 24      # 0 turns scheduled backups off
+keep = 7              # at each destination
+# recipient = "age1…" # encrypt to your own age key instead of the server's
+
+[[backup.to]]
+kind = "fs"           # a disk or network share mounted here
+root = "/mnt/usb/selfchat"
+
+[[backup.to]]
+kind = "s3"           # any S3-compatible storage
+bucket = "my-backups"
+region = "auto"
+endpoint = "https://s3.example.com"
+access_key_id = "…"
+secret_access_key = "…"
+root = "/selfchat"
+```
+
+`kind` can also be `sftp` (Linux and macOS), `webdav`, `gdrive`,
+`onedrive` or `dropbox`; the other settings are that service's OpenDAL
+options. Naming any `[[backup.to]]` replaces the default folder; list it
+too to keep both.
+
+```sh
+selfchat-server backup now            # make one now
+selfchat-server backup list           # what's at each destination
+selfchat-server backup test-restore   # restore the newest into a temporary folder and open it
+selfchat-server backup restore --into /var/lib/selfchat-new --key-out /etc/selfchat/storage.key.new
+```
+
 ## More than one node
 
 Pair a second node (say, one at home and a small VPS) and the app lists
@@ -130,3 +174,5 @@ Every setting has a default. Flags and environment variables:
 | `--config` | `SELFCHAT_CONFIG` | `/etc/selfchat/config.toml` if it's there |
 | `--storage-key-file` | `SELFCHAT_STORAGE_KEY_FILE` | `/etc/selfchat/storage.key` |
 | `--storage-key` | `SELFCHAT_STORAGE_KEY` | read from the key file |
+| `--backup-key-file` | `SELFCHAT_BACKUP_KEY_FILE` | `/etc/selfchat/backup.age` |
+| `--backup-dir` | `SELFCHAT_BACKUP_DIR` | `/var/lib/selfchat-backups` |
