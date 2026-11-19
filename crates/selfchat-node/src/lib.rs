@@ -51,6 +51,8 @@ pub enum NodeError {
     /// A part arrived out of order; the node has this many bytes.
     #[error("Send the upload from byte {0}.")]
     BadUpload(u64),
+    #[error("This personal node can't do that yet. Update it to the latest version.")]
+    Unsupported,
     #[error("{0}")]
     Proto(#[from] selfchat_proto::Error),
     #[error("Database error: {0}")]
@@ -310,7 +312,10 @@ impl Node {
     /// Stores mail for one of this node's owners. Anyone may deposit; the
     /// envelope does not say who sent it.
     pub async fn deposit(&self, env: &Envelope) -> Result<String> {
-        let to = env.validate()?.encode();
+        let to = match env.validate()? {
+            selfchat_proto::envelope::Recipient::Identity(id) => id.encode(),
+            selfchat_proto::envelope::Recipient::Inbox(_) => return Err(NodeError::Unsupported),
+        };
         let owner = sqlx::query("SELECT 1 FROM owners WHERE identity = ?")
             .bind(&to)
             .fetch_optional(self.db())

@@ -40,6 +40,7 @@ impl From<NodeError> for ApiError {
             NodeError::BadPairingCode => StatusCode::FORBIDDEN,
             NodeError::Full => StatusCode::INSUFFICIENT_STORAGE,
             NodeError::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
+            NodeError::Unsupported => StatusCode::NOT_IMPLEMENTED,
             NodeError::HashMismatch | NodeError::Proto(_) | NodeError::BadUpload(_) => StatusCode::BAD_REQUEST,
             NodeError::Db(_) | NodeError::Migrate(_) | NodeError::Io(_) => {
                 tracing::error!(error = %e, "request failed");

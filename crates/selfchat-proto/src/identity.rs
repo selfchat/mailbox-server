@@ -20,6 +20,8 @@ pub const RECOVERY_WORD_COUNT: usize = 24;
 const HKDF_SALT: &[u8] = b"selfchat";
 pub const LABEL_IDENTITY: &str = "selfchat/identity/v1";
 pub const LABEL_BACKUP: &str = "selfchat/backup/v1";
+/// Root of a person's inbox keys ([`crate::inbox`]).
+pub const LABEL_INBOX: &str = "selfchat/inbox/v1";
 
 /// The 24 recovery words. The only way back into an account.
 #[derive(Clone)]
@@ -74,6 +76,11 @@ impl RecoveryWords {
 
     pub fn backup_key(&self) -> Zeroizing<[u8; 32]> {
         self.derive(LABEL_BACKUP)
+    }
+
+    /// The root every inbox key is derived from. See [`crate::inbox`].
+    pub fn inbox_root(&self) -> Zeroizing<[u8; 32]> {
+        self.derive(LABEL_INBOX)
     }
 }
 

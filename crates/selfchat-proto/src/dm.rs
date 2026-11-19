@@ -24,6 +24,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
 use crate::identity::DeviceCert;
+pub use crate::mailbox::{MailboxOffer, MailboxReply};
 
 /// ALPN for device-to-device messaging, version 1.
 pub const ALPN: &[u8] = b"selfchat/dm/1";
@@ -225,6 +226,14 @@ pub enum AppMessage {
     /// to make. Apps before 0.10 read it as [`Self::Unknown`], so the
     /// message stays for them.
     Delete { id: String },
+    /// "I'll hold your mail on my mailbox." Sent in a direct chat. Answered
+    /// with [`Self::MailboxReply`].
+    MailboxOffer(MailboxOffer),
+    /// Accepts or declines a [`Self::MailboxOffer`].
+    MailboxReply(MailboxReply),
+    /// "I've stopped holding your mail there" (from the mailbox's owner) or
+    /// "Stop holding my mail there" (from the person it held mail for).
+    MailboxStop { mailbox: String },
     /// A kind of message from a newer app. Ignored, so new kinds never
     /// break older apps.
     #[serde(other)]
@@ -424,12 +433,39 @@ mod delete_tests {
     }
 
     #[test]
-    fn older_apps_ignore_deletes() {
-        let json = serde_json::to_string(&AppMessage::Delete { id: "m1".into() }).unwrap();
-        assert_eq!(serde_json::from_str::<OldAppMessage>(&json).unwrap(), OldAppMessage::Unknown);
+    fn older_apps_ignore_deletes_and_mailbox_messages() {
+        let offer = AppMessage::MailboxOffer(MailboxOffer {
+            id: "o1".into(),
+            mailbox: "node".into(),
+            relay: None,
+            limit_bytes: Some(1 << 30),
+            keep: Some(crate::mailbox::Keep::Forever),
+        });
+        let reply = AppMessage::MailboxReply(MailboxReply { id: "o1".into(), accept: true, inbox: Some("x".into()) });
+        let stop = AppMessage::MailboxStop { mailbox: "node".into() };
+        for m in [AppMessage::Delete { id: "m1".into() }, offer, reply, stop] {
+            let json = serde_json::to_string(&m).unwrap();
+            assert_eq!(serde_json::from_str::<OldAppMessage>(&json).unwrap(), OldAppMessage::Unknown, "{json}");
+            assert_eq!(serde_json::from_str::<AppMessage>(&json).unwrap(), m);
+        }
         // Kinds older apps know still read the same.
         let pin = serde_json::to_string(&AppMessage::Pin { id: "m1".into(), on: true }).unwrap();
         assert_eq!(serde_json::from_str::<OldAppMessage>(&pin).unwrap(), OldAppMessage::Pin { id: "m1".into(), on: true });
+    }
+
+    #[test]
+    fn mailbox_offers_are_flat() {
+        let m = AppMessage::MailboxOffer(MailboxOffer {
+            id: "o1".into(),
+            mailbox: "node".into(),
+            relay: None,
+            limit_bytes: None,
+            keep: Some(crate::mailbox::Keep::Days(7)),
+        });
+        assert_eq!(
+            serde_json::to_string(&m).unwrap(),
+            r#"{"t":"mailboxOffer","id":"o1","mailbox":"node","keep":{"days":7}}"#
+        );
     }
 }
 

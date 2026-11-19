@@ -129,7 +129,7 @@ async fn serve(conn: Connection, node: Arc<Node>) {
         tokio::spawn(async move {
             let response = match read_frame(&mut recv).await.and_then(|b| decode_frame_body::<NodeRequest>(&b).ok()) {
                 Some(req) => handle(&node, &remote, req).await,
-                None => NodeResponse::Error { message: "Couldn't read that request.".into(), retry: false },
+                None => NodeResponse::Error { message: "Couldn't read that request.".into(), retry: false, code: None },
             };
             if let Ok(frame) = encode_frame(&response) {
                 let _ = send.write_all(&frame).await;
@@ -155,6 +155,7 @@ pub async fn handle(node: &Node, remote: &str, req: NodeRequest) -> NodeResponse
                 protocol: selfchat_proto::PROTOCOL_VERSION,
                 version: env!("CARGO_PKG_VERSION").into(),
                 paired: node.is_paired().await?,
+                features: vec![],
             },
             NodeRequest::Pair { code, cert } => {
                 check_cert(&cert, remote)?;
@@ -214,6 +215,7 @@ pub async fn handle(node: &Node, remote: &str, req: NodeRequest) -> NodeResponse
                     updated_at: Some(info.updated_at),
                 }
             }
+            _ => return Err(NodeError::Unsupported),
         })
     }
     .await;
@@ -222,7 +224,8 @@ pub async fn handle(node: &Node, remote: &str, req: NodeRequest) -> NodeResponse
         if retry {
             tracing::warn!(error = %e, "node request failed");
         }
-        NodeResponse::Error { message: e.to_string(), retry }
+        let code = matches!(e, NodeError::Full).then_some(selfchat_proto::node::ErrorCode::Full);
+        NodeResponse::Error { message: e.to_string(), retry, code }
     })
 }
 
