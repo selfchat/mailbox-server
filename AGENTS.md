@@ -43,6 +43,10 @@ the two differ, this file wins for agents.
 - Label the pull request `release:minor` for a big step, or `no-release`
   for changes users won't notice (docs, CI).
 
+## iroh
+
+For anything touching iroh (endpoints, relays, address lookup, QUIC streams, ALPNs, gossip), read `.claude/skills/iroh/SKILL.md` first: the iroh docs, saved page by page, with notes on how this repo uses iroh.
+
 ## Safety
 
 - Never install or uninstall selfchat builds on a machine where someone uses

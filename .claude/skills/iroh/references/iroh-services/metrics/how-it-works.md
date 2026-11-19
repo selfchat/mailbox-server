@@ -1,0 +1,38 @@
+# How Metrics Work
+Source: https://docs.iroh.computer/iroh-services/metrics/how-it-works
+
+Understanding how Iroh Services collects and processes metrics
+
+## What are metrics?
+
+To enable metrics collection, simply add endpoints to your network through the
+Iroh Services dashboard. Metrics will be automatically collected and reported once:
+
+1. The endpoint is built using the API Key
+2. The endpoint sends metrics data to a Cloud endpoint hosted in the Iroh Services platform.
+3. The Iroh Services platform aggregates the data and makes it available in the project dashboard.
+4. Iroh services deletes data on a rolling bases outside the retention window, based on your [plan](https://iroh.computer/pricing).
+
+## How it works
+
+Once an iroh endpoint is integrated in rust program, you can add an
+`iroh_services::Client` to begin sending metrics to the Iroh Services platform.
+
+1. The `iroh_services::Client` will automatically detect any running iroh instance in your
+   endpoint and begin sending metrics as long as the API key matches what
+   has been set up in your project on the Iroh Services platform.
+2. Call `endpoint.online().await` before creating the Client. The endpoint must be online before the client is instantiated in order to
+   authenticate to the platform.
+3. Once authenticated, endpoints will start sending granular-level data about their behavior and connection status.
+4. Once per minute, the Iroh Services platform will aggregate key project-level metrics which are visible in the project dashboard.
+
+## Metrics Retention
+
+Project-level metrics are retained based on your events plan. Please refer to the
+[pricing page for more details on plan features and benefits](https://iroh.computer/pricing).
+
+Endpoint level metrics are only available on Enterprise plans. For projects on
+these plans, the amount of endpoint-level raw data retained is calculated on
+your purchased metrics package.  There is a rolling lookback window for metrics
+retention that is based on your metrics package. [Contact
+us](mailto:support@iroh.computer) if you need more custom support.

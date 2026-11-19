@@ -1,0 +1,77 @@
+# iroh docs: index
+
+Every page of https://docs.iroh.computer, one file each. A link to `https://docs.iroh.computer/<path>` is `<path>.md` here.
+
+
+## iroh
+
+- [What is iroh?](what-is-iroh.md)
+- [Quickstart](quickstart.md): Connect two iroh endpoints in five minutes
+- [Compatibility](compatibility.md): Operating system, hardware, microcontroller, and network transport support for iroh.
+- [Overview](languages/index.md): Use iroh from Rust, Python, Swift, Kotlin, JavaScript, C, or Go.
+- [Rust](languages/rust.md): Add iroh to your Rust project.
+- [Python](languages/python.md): Use iroh from Python via the iroh-ffi bindings.
+- [Swift](languages/swift.md): Build an iOS + macOS app on top of iroh via the Swift bindings.
+- [Kotlin](languages/kotlin.md): Use iroh from Kotlin on the JVM or Android.
+- [JavaScript](languages/javascript.md): Use iroh from Node.js via the iroh-ffi bindings.
+- [C](languages/c.md): Use iroh from C via the iroh-c-ffi bindings.
+- [Go](languages/go.md): Use iroh from Go via the [iroh-ffi](https://github.com/n0-computer/iroh-ffi) bindings.
+- [WebAssembly and Browsers](languages/wasm-browser.md)
+- [Connect two endpoints](connect-two-endpoints.md): Build a ping program that connects two endpoints over iroh
+- [See your direct data rate](iroh-services/quickstart.md): Get started with Iroh Services in minutes
+- [Diagnose a connectivity issue](iroh-services/net-diagnostics/quickstart.md): Diagnose user connectivity issues with remote diagnostic reporting
+- [Using QUIC](protocols/using-quic.md)
+- [Build a chat app](examples/chat.md): Build a peer-to-peer chat application using iroh gossip
+- [Add a relay](add-a-relay.md): Choose and configure production relays for your endpoints
+- [Deploying to enterprise networks](configuring-networks.md): What iroh does on your network, what to allow through your firewall, and how to keep it under your control
+- [Endpoints](concepts/endpoints.md)
+- [Tickets](concepts/tickets.md)
+- [Address Lookup](concepts/address-lookup.md)
+- [Relays](concepts/relays.md)
+- [NAT Traversal](concepts/nat-traversal.md)
+- [Protocols](concepts/protocols.md)
+- [Security & Privacy](concepts/security-privacy.md)
+- [Creating an Endpoint](connecting/creating-endpoint.md)
+- [DNS](connecting/dns-address-lookup.md)
+- [DHT](connecting/dht-address-lookup.md)
+- [mDNS](connecting/local-address-lookup.md)
+- [Gossip Broadcast](connecting/gossip.md)
+- [Observing & Rejecting Connections](connecting/endpoint-hooks.md)
+- [Blobs](protocols/blobs.md)
+- [RPC](protocols/rpc.md)
+- [Automerge](protocols/automerge.md)
+- [Streaming](protocols/streaming.md)
+- [Documents](protocols/documents.md)
+- [Write your own Protocol](protocols/writing-a-protocol.md)
+- [Tor](transports/tor.md)
+- [Nym](transports/nym.md)
+- [Bluetooth (BLE)](transports/bluetooth.md)
+- [Overview](deployment/dedicated-infrastructure.md)
+- [Public Relays](iroh-services/relays/public.md): Free shared relays for development and hobby use
+- [Shared Relays](iroh-services/relays/shared.md): Multi-tenant relays with authentication, higher rate limits, and predictable performance
+- [Dedicated Hosting](iroh-services/relays/managed.md): Deploy and configure dedicated relay infrastructure through Iroh Services
+- [Self-hosted](iroh-services/relays/self-hosted.md): Run your own relay
+- [Rate Limiting](relays/rate-limiting.md): How relays throttle traffic per connection, and how to configure limits on a self-hosted relay
+- [Overview](iroh-services/metrics/index.md): Monitor your network with comprehensive metrics collection
+- [API Keys](iroh-services/access.md): Authenticate your endpoint to Iroh Services to push metrics and connectivity reports
+- [Network Diagnostics](iroh-services/net-diagnostics/usage.md): Read connectivity reports and troubleshoot net diagnostics setup
+- [How Metrics Work](iroh-services/metrics/how-it-works.md): Understanding how Iroh Services collects and processes metrics
+- [Endpoint Metrics](iroh-services/metrics/endpoint.md): Detailed metrics at the endpoint level for Enterprise plans
+- [Metrics Glossary](iroh-services/metrics/glossary.md): Complete reference of all available metrics in Iroh Services
+- [Custom Metrics](deployment/metrics.md)
+- [Changelog](about/changelog.md)
+- [Roadmap](about/roadmap.md)
+- [Release & Support Policies](about/release-policy.md): How iroh versions are released, how long they're supported, and what wire-protocol compatibility you can rely on.
+- [Overview](iroh-services/billing/index.md): Understand how billing works for Iroh Services
+- [Manage Your Subscription](iroh-services/billing/manage-subscription.md): Upgrade, downgrade, or cancel your Iroh Services subscription
+- [Control Your Costs](iroh-services/billing/control-costs.md): Set spend caps and monitor usage to keep your Iroh Services costs predictable
+- [Billing FAQ](iroh-services/billing/faq.md): Frequently asked questions about Iroh Services billing
+- [Rust API docs](rust-api.md)
+- [Python API docs](python-api.md)
+- [Swift API docs](swift-api.md)
+- [Kotlin API docs](kotlin-api.md)
+- [JavaScript API docs](js-api.md)
+- [Examples](examples.md)
+- [Troubleshooting](troubleshooting.md)
+- [Support](iroh-services/support.md): Get help from the n0 computer team
+- [FAQ](about/faq.md)
