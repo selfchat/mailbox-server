@@ -1,0 +1,139 @@
+//! What a node is doing, without reading logs: `selfchat-server status`,
+//! `GET /v1/status`, and the app's Mailbox settings. And unpairing a device.
+
+use std::path::Path;
+
+use selfchat_proto::api::{DeviceStatus, NodeStatus};
+use selfchat_proto::identity::DeviceCert;
+use selfchat_proto::mailbox::OwnerCommand;
+use sqlx::Row;
+
+use crate::{Node, NodeError, Result};
+
+impl Node {
+    /// The node's numbers, listing every owner's devices. For the server's
+    /// own CLI.
+    pub async fn status_local(&self) -> Result<NodeStatus> {
+        self.status_for(None).await
+    }
+
+    /// The node's numbers, listing only this owner's devices.
+    pub async fn status(&self, cert: &DeviceCert) -> Result<NodeStatus> {
+        let identity = self.authorize(cert).await?;
+        self.status_for(Some(&self.owner_tag(&identity))).await
+    }
+
+    async fn status_for(&self, owner: Option<&str>) -> Result<NodeStatus> {
+        let rows = sqlx::query(
+            "SELECT d.tag, d.owner, d.cert, d.first_seen, d.last_seen,
+                    (SELECT COUNT(*) FROM mail m WHERE m.slot = d.owner
+                       AND NOT EXISTS (SELECT 1 FROM mail_acks a WHERE a.mail_id = m.id AND a.device = d.tag))
+             FROM devices d WHERE ?1 IS NULL OR d.owner = ?1 ORDER BY d.first_seen",
+        )
+        .bind(owner)
+        .fetch_all(self.db())
+        .await?;
+        let mut devices = Vec::new();
+        for r in rows {
+            let cert: DeviceCert = self.vault().open_json(&r.get::<Vec<u8>, _>(2))?;
+            devices.push(DeviceStatus {
+                device: cert.device,
+                identity: cert.identity,
+                first_seen: r.get(3),
+                last_seen: r.get(4),
+                waiting: r.get::<i64, _>(5) as u64,
+            });
+        }
+        let count = |sql: &'static str| async move {
+            let r = sqlx::query(sql).fetch_one(self.db()).await?;
+            Ok::<_, NodeError>((r.get::<i64, _>(0) as u64, r.get::<i64, _>(1) as u64))
+        };
+        let (mail_waiting, mail_bytes) = count("SELECT COUNT(*), COALESCE(SUM(size), 0) FROM mail").await?;
+        let (files, file_bytes) = count("SELECT COUNT(*), COALESCE(SUM(size), 0) FROM blobs").await?;
+        let (backups, backup_bytes) = count("SELECT COUNT(*), COALESCE(SUM(size), 0) FROM backups").await?;
+        let dir = self.config().data_dir.clone();
+        let disk_used = tokio::task::spawn_blocking(move || folder_size(&dir)).await.unwrap_or(0);
+        Ok(NodeStatus {
+            version: env!("CARGO_PKG_VERSION").into(),
+            node_id: self.node_id().await.ok(),
+            devices,
+            mail_waiting,
+            mail_bytes,
+            files,
+            file_bytes,
+            backups,
+            backup_bytes,
+            disk_used,
+            disk_free: disk_free(&self.config().data_dir),
+        })
+    }
+
+    /// Forgets one of the owners' devices, by its id or the start of it
+    /// (at least 6 characters, matching one device). It's refused from now
+    /// on, though the owner's identity certified it, until it pairs again
+    /// with a code; its key packages are dropped, and mail no longer waits
+    /// for it. Returns the full id.
+    pub async fn unpair(&self, device: &str) -> Result<String> {
+        if device.len() < 6 {
+            return Err(NodeError::NotFound);
+        }
+        let all = self.status_local().await?.devices;
+        let mut matches = all.iter().filter(|d| d.device.starts_with(device));
+        let (Some(found), None) = (matches.next(), matches.next()) else {
+            return Err(NodeError::NotFound);
+        };
+        let tag = self.device_tag(&found.device);
+        let owner = self.owner_tag(&found.identity);
+        let mut tx = self.db().begin().await?;
+        sqlx::query("DELETE FROM devices WHERE tag = ?").bind(&tag).execute(&mut *tx).await?;
+        sqlx::query("INSERT OR REPLACE INTO revoked_devices (tag, revoked_at) VALUES (?, ?)")
+            .bind(&tag)
+            .bind(crate::now_ms())
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("DELETE FROM mail_acks WHERE device = ?").bind(&tag).execute(&mut *tx).await?;
+        // Mail that was only waiting for this device has nobody left to wait for.
+        sqlx::query(
+            "DELETE FROM mail WHERE slot = ?1 AND
+               (SELECT COUNT(*) FROM devices d WHERE d.owner = ?1) > 0 AND
+               (SELECT COUNT(*) FROM mail_acks a WHERE a.mail_id = mail.id) >=
+               (SELECT COUNT(*) FROM devices d WHERE d.owner = ?1)",
+        )
+        .bind(&owner)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        tracing::info!("unpaired a device");
+        Ok(found.device.clone())
+    }
+
+    pub(crate) async fn apply_unpair(&self, cmd: &OwnerCommand) -> Result<()> {
+        if let OwnerCommand::Unpair { device } = cmd {
+            self.unpair(device).await?;
+        }
+        Ok(())
+    }
+}
+
+/// Bytes in a folder and everything under it.
+fn folder_size(dir: &Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
+    entries
+        .flatten()
+        .map(|e| match e.metadata() {
+            Ok(m) if m.is_dir() => folder_size(&e.path()),
+            Ok(m) => m.len(),
+            Err(_) => 0,
+        })
+        .sum()
+}
+
+#[cfg(feature = "disk-space")]
+fn disk_free(dir: &Path) -> Option<u64> {
+    fs4::available_space(dir).ok()
+}
+
+#[cfg(not(feature = "disk-space"))]
+fn disk_free(_: &Path) -> Option<u64> {
+    None
+}

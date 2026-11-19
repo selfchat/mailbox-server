@@ -16,8 +16,10 @@ use selfchat_proto::api::*;
 use selfchat_proto::auth::{self, AuthError, SignedHeaders};
 use selfchat_proto::envelope::Envelope;
 use selfchat_proto::identity::DeviceCert;
+use selfchat_proto::mailbox::{MailboxStatus, SignedCommand};
 use serde::Deserialize;
 
+use crate::limits::Action;
 use crate::{now_ms, Node, NodeError};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -36,13 +38,17 @@ impl From<NodeError> for ApiError {
             NodeError::NotFound => StatusCode::NOT_FOUND,
             NodeError::NotPaired => StatusCode::FORBIDDEN,
             NodeError::BadCert => StatusCode::UNAUTHORIZED,
-            NodeError::UnknownRecipient => StatusCode::NOT_FOUND,
+            NodeError::UnknownRecipient | NodeError::NotHeld => StatusCode::NOT_FOUND,
+            NodeError::Replayed => StatusCode::CONFLICT,
+            NodeError::RateLimited => StatusCode::TOO_MANY_REQUESTS,
+            NodeError::NotAllowed => StatusCode::FORBIDDEN,
+            NodeError::Auth(_) => StatusCode::UNAUTHORIZED,
             NodeError::BadPairingCode => StatusCode::FORBIDDEN,
             NodeError::Full => StatusCode::INSUFFICIENT_STORAGE,
             NodeError::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             NodeError::Unsupported => StatusCode::NOT_IMPLEMENTED,
             NodeError::HashMismatch | NodeError::Proto(_) | NodeError::BadUpload(_) => StatusCode::BAD_REQUEST,
-            NodeError::Db(_) | NodeError::Migrate(_) | NodeError::Io(_) => {
+            NodeError::Db(_) | NodeError::Migrate(_) | NodeError::Io(_) | NodeError::WrongKey | NodeError::Sealed => {
                 tracing::error!(error = %e, "request failed");
                 return Self(StatusCode::INTERNAL_SERVER_ERROR, "Something went wrong on the personal node.".into());
             }
@@ -59,6 +65,38 @@ impl From<AuthError> for ApiError {
 
 type ApiResult<T> = Result<T, ApiError>;
 
+/// Who sent a request, for the abuse limits: the client's IP address. Behind
+/// a proxy on the same machine (Caddy in the Docker setup), the address it
+/// passes in `X-Forwarded-For`. Serve the router with
+/// `into_make_service_with_connect_info::<SocketAddr>()`; without it every
+/// request counts as one sender.
+pub struct Sender(pub String);
+
+impl<S: Send + Sync> axum::extract::FromRequestParts<S> for Sender {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(parts: &mut axum::http::request::Parts, _: &S) -> Result<Self, Self::Rejection> {
+        let peer = parts.extensions.get::<axum::extract::ConnectInfo<std::net::SocketAddr>>().map(|c| c.0.ip());
+        let forwarded = || {
+            let v = parts.headers.get("x-forwarded-for")?.to_str().ok()?;
+            v.split(',').next_back()?.trim().parse::<std::net::IpAddr>().ok()
+        };
+        let ip = match peer {
+            Some(p) if p.is_loopback() || is_private(&p) => forwarded().unwrap_or(p),
+            other => other.unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)),
+        };
+        Ok(Self(ip.to_string()))
+    }
+}
+
+/// A proxy on a private network (a Docker bridge) counts as local.
+fn is_private(ip: &std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => v4.is_private(),
+        std::net::IpAddr::V6(_) => false,
+    }
+}
+
 pub fn router(node: Node) -> Router {
     let blob_limit = node.config().max_blob_bytes as usize;
     let backup_limit = node.config().max_backup_bytes as usize;
@@ -68,6 +106,11 @@ pub fn router(node: Node) -> Router {
         .route("/v1/pair", post(pair))
         .route("/v1/mailbox", post(deposit).get(fetch))
         .route("/v1/mailbox/ack", post(ack))
+        .route("/v1/mailbox/status", get(mailbox_status))
+        .route("/v1/status", get(status))
+        .route("/v1/inbox/fetch", post(fetch_inbox))
+        .route("/v1/inbox/ack", post(ack_inbox))
+        .route("/v1/owner", post(owner_command))
         .route(
             "/v1/blobs/{hash}",
             put(put_blob).get(get_blob).layer(DefaultBodyLimit::max(blob_limit)),
@@ -76,6 +119,7 @@ pub fn router(node: Node) -> Router {
             "/v1/backup",
             put(put_backup).get(get_backup).layer(DefaultBodyLimit::max(backup_limit)),
         )
+        .route("/v1/backups", get(list_backups))
         .with_state(node)
 }
 
@@ -105,7 +149,7 @@ async fn well_known(State(node): State<Node>) -> ApiResult<Json<WellKnown>> {
         min_protocol: selfchat_proto::MIN_PROTOCOL_VERSION,
         server_version: VERSION.into(),
         modes: vec![Mode::PersonalNode],
-        features: vec!["mailbox".into(), "blobs".into(), "backup".into()],
+        features: crate::FEATURES.iter().map(|f| f.to_string()).collect(),
         paired: node.is_paired().await?,
     }))
 }
@@ -114,13 +158,15 @@ async fn health() -> Json<Health> {
     Json(Health { ok: true, version: VERSION.into() })
 }
 
-async fn pair(State(node): State<Node>, Json(req): Json<PairRequest>) -> ApiResult<Json<PairResponse>> {
+async fn pair(State(node): State<Node>, Sender(from): Sender, Json(req): Json<PairRequest>) -> ApiResult<Json<PairResponse>> {
+    node.allow(Action::Pair, &from)?;
     let owner = node.pair(&req.code, &req.cert).await?;
     Ok(Json(PairResponse { owner }))
 }
 
-async fn deposit(State(node): State<Node>, Json(env): Json<Envelope>) -> ApiResult<(StatusCode, Json<DepositResponse>)> {
-    let id = node.deposit(&env).await?;
+async fn deposit(State(node): State<Node>, Sender(from): Sender, Json(env): Json<Envelope>) -> ApiResult<(StatusCode, Json<DepositResponse>)> {
+    node.allow(Action::Deposit, &from)?;
+    let id = node.deposit_from(&env, None).await?;
     Ok((StatusCode::ACCEPTED, Json(DepositResponse { id })))
 }
 
@@ -146,6 +192,34 @@ async fn ack(State(node): State<Node>, method: Method, uri: Uri, headers: Header
     let req: AckRequest =
         serde_json::from_slice(&body).map_err(|_| ApiError(StatusCode::BAD_REQUEST, "Couldn't read that request.".into()))?;
     node.ack(&cert, &req.ids).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn status(State(node): State<Node>, method: Method, uri: Uri, headers: HeaderMap) -> ApiResult<Json<NodeStatus>> {
+    let cert = authenticate(&node, &method, &uri, &headers, &auth::body_digest(b"")).await?;
+    Ok(Json(node.status(&cert).await?))
+}
+
+async fn mailbox_status(State(node): State<Node>, method: Method, uri: Uri, headers: HeaderMap) -> ApiResult<Json<MailboxStatus>> {
+    let cert = authenticate(&node, &method, &uri, &headers, &auth::body_digest(b"")).await?;
+    Ok(Json(node.mailbox_status(&cert).await?))
+}
+
+/// Inbox mail is collected with the inbox key, which only the inbox's
+/// devices have; send it over HTTPS only.
+async fn fetch_inbox(State(node): State<Node>, Json(req): Json<InboxFetchRequest>) -> ApiResult<Json<MailboxList>> {
+    let items = node.fetch_inbox(&req.key, &req.device, req.limit.unwrap_or(200)).await?;
+    Ok(Json(MailboxList { items }))
+}
+
+async fn ack_inbox(State(node): State<Node>, Json(req): Json<InboxAckRequest>) -> ApiResult<StatusCode> {
+    node.ack_inbox(&req.key, &req.device, &req.ids).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// The command carries its own signature, so the request needn't be signed.
+async fn owner_command(State(node): State<Node>, Json(cmd): Json<SignedCommand>) -> ApiResult<StatusCode> {
+    node.owner_command(&cmd).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -179,47 +253,127 @@ async fn put_blob(
     Ok(StatusCode::CREATED)
 }
 
-async fn get_blob(State(node): State<Node>, Path(hash): Path<String>) -> ApiResult<Response> {
+/// Anyone with the hash may download; `Range: bytes=…` fetches part of it.
+/// A download that reaches the end counts toward the file's recipients.
+async fn get_blob(State(node): State<Node>, Path(hash): Path<String>, Sender(from): Sender, headers: HeaderMap) -> ApiResult<Response> {
     let (path, size) = node.blob(&hash).await?;
-    file_response(&path, size).await
+    let range = match headers.get(header::RANGE).and_then(|v| v.to_str().ok()) {
+        None => None,
+        Some(r) => match parse_range(r, size) {
+            Some(range) => Some(range),
+            None => {
+                return Ok((StatusCode::RANGE_NOT_SATISFIABLE, [(header::CONTENT_RANGE, format!("bytes */{size}"))]).into_response());
+            }
+        },
+    };
+    let done = Some((node.clone(), hash, format!("http:{from}")));
+    file_response(&node, &path, size, range, done).await
 }
 
+/// One range, `bytes=a-b`, `bytes=a-` or `bytes=-n`, as (start, end
+/// inclusive). None if it can't be served.
+fn parse_range(header: &str, size: u64) -> Option<(u64, u64)> {
+    let spec = header.trim().strip_prefix("bytes=")?;
+    if spec.contains(',') || size == 0 {
+        return None;
+    }
+    let (a, b) = spec.split_once('-')?;
+    let (start, end) = match (a.trim(), b.trim()) {
+        ("", n) => {
+            let n: u64 = n.parse().ok()?;
+            (size.saturating_sub(n), size - 1)
+        }
+        (a, "") => (a.parse().ok()?, size - 1),
+        (a, b) => (a.parse().ok()?, b.parse::<u64>().ok()?.min(size - 1)),
+    };
+    (start <= end && start < size).then_some((start, end))
+}
 async fn put_backup(State(node): State<Node>, method: Method, uri: Uri, headers: HeaderMap, body: Bytes) -> ApiResult<Json<BackupInfo>> {
     let cert = authenticate(&node, &method, &uri, &headers, &auth::body_digest(&body)).await?;
     Ok(Json(node.put_backup(&cert.identity, &body).await?))
 }
 
-async fn get_backup(State(node): State<Node>, method: Method, uri: Uri, headers: HeaderMap) -> ApiResult<Response> {
+#[derive(Deserialize)]
+struct BackupQuery {
+    /// A kept backup, by when it was made. Leave out for the newest.
+    at: Option<i64>,
+}
+
+async fn get_backup(
+    State(node): State<Node>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    Query(q): Query<BackupQuery>,
+) -> ApiResult<Response> {
     let cert = authenticate(&node, &method, &uri, &headers, &auth::body_digest(b"")).await?;
-    let (path, info) = node.backup(&cert.identity).await?;
-    file_response(&path, info.size).await
+    let (path, info) = match q.at {
+        Some(at) => node.backup_at(&cert.identity, at).await?,
+        None => node.backup(&cert.identity).await?,
+    };
+    file_response(&node, &path, info.size, None, None).await
 }
 
-async fn file_response(path: &std::path::Path, size: u64) -> ApiResult<Response> {
-    let file = tokio::fs::File::open(path).await.map_err(NodeError::from)?;
-    let stream = tokio_stream(file);
-    Ok((
-        [
-            (header::CONTENT_TYPE, "application/octet-stream".to_string()),
-            (header::CONTENT_LENGTH, size.to_string()),
-        ],
-        Body::from_stream(stream),
-    )
-        .into_response())
+async fn list_backups(State(node): State<Node>, method: Method, uri: Uri, headers: HeaderMap) -> ApiResult<Json<BackupList>> {
+    let cert = authenticate(&node, &method, &uri, &headers, &auth::body_digest(b"")).await?;
+    Ok(Json(BackupList { backups: node.list_backups(&cert.identity).await? }))
 }
 
-/// Reads a file in 64 KiB chunks without pulling in tokio-util.
-fn tokio_stream(file: tokio::fs::File) -> impl futures_util::Stream<Item = std::io::Result<Bytes>> {
-    use tokio::io::AsyncReadExt;
-    futures_util::stream::unfold(file, |mut f| async move {
-        let mut buf = vec![0u8; 64 * 1024];
-        match f.read(&mut buf).await {
-            Ok(0) => None,
-            Ok(n) => {
-                buf.truncate(n);
-                Some((Ok(Bytes::from(buf)), f))
+/// Streams a stored file, or one range of it, decrypting as it goes. When
+/// `done` is given and the response reaches the file's end, that reader has
+/// all of the file.
+async fn file_response(
+    node: &Node,
+    path: &std::path::Path,
+    size: u64,
+    range: Option<(u64, u64)>,
+    done: Option<(Node, String, String)>,
+) -> ApiResult<Response> {
+    let (start, end) = range.unwrap_or((0, size.saturating_sub(1)));
+    let len = if size == 0 { 0 } else { end - start + 1 };
+    let reader = node.reader(path, start).await?;
+    let done = done.filter(|_| start + len >= size);
+    let mut headers = vec![
+        (header::CONTENT_TYPE, "application/octet-stream".to_string()),
+        (header::CONTENT_LENGTH, len.to_string()),
+        (header::ACCEPT_RANGES, "bytes".to_string()),
+    ];
+    let status = if range.is_some() {
+        headers.push((header::CONTENT_RANGE, format!("bytes {start}-{end}/{size}")));
+        StatusCode::PARTIAL_CONTENT
+    } else {
+        StatusCode::OK
+    };
+    let mut response = Body::from_stream(sealed_stream(reader, len, done)).into_response();
+    *response.status_mut() = status;
+    for (k, v) in headers {
+        response.headers_mut().insert(k, v.parse().expect("valid header"));
+    }
+    Ok(response)
+}
+
+/// Decrypts `len` bytes of a stored file in 64 KiB chunks as they're sent.
+fn sealed_stream(
+    reader: crate::files::SealedReader,
+    len: u64,
+    done: Option<(Node, String, String)>,
+) -> impl futures_util::Stream<Item = std::io::Result<Bytes>> {
+    futures_util::stream::unfold((reader, len, done), |(mut r, left, done)| async move {
+        if left == 0 {
+            if let Some((node, hash, reader)) = done {
+                if let Err(e) = node.blob_read_done(&hash, &reader).await {
+                    tracing::warn!(error = %e, "couldn't note a finished download");
+                }
             }
-            Err(e) => Some((Err(e), f)),
+            return None;
+        }
+        match r.read((64 * 1024).min(left as usize)).await {
+            Ok(buf) if buf.is_empty() => None,
+            Ok(buf) => {
+                let left = left - buf.len() as u64;
+                Some((Ok(Bytes::from(buf)), (r, left, done)))
+            }
+            Err(e) => Some((Err(std::io::Error::other(e.to_string())), (r, 0, None))),
         }
     })
 }

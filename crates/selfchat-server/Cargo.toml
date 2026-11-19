@@ -7,7 +7,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
-selfchat-node = { workspace = true, features = ["http", "iroh"] }
+selfchat-node = { workspace = true, features = ["http", "iroh", "disk-space"] }
 iroh = "1.4"
 selfchat-proto.workspace = true
 anyhow.workspace = true
@@ -17,4 +17,28 @@ tokio.workspace = true
 tower-http.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+serde.workspace = true
+toml = "0.8"
+age = "0.12"
+tar = "0.4"
+opendal = { version = "0.59", default-features = false, features = [
+    "auto-register-services",
+    "executors-tokio",
+    "http-transport-reqwest-rustls",
+    "layers-retry",
+    "services-fs",
+    "services-s3",
+    "services-webdav",
+    "services-gdrive",
+    "services-onedrive",
+    "services-dropbox",
+] }
+sqlx.workspace = true
+tempfile = "3"
 qrcode = { version = "0.14", default-features = false }
+
+[dev-dependencies]
+selfchat-proto.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+opendal = { version = "0.59", default-features = false, features = ["services-sftp"] }

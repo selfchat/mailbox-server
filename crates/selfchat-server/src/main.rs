@@ -3,10 +3,18 @@
 //! ```text
 //! selfchat-server run                 start (personal node mode for now)
 //! selfchat-server pair                show a QR code to pair the app
+//! selfchat-server init-key            make the storage key file
+//! selfchat-server mailbox show        who this server holds mail for
+//! selfchat-server status              devices, mail waiting, disk
+//! selfchat-server unpair <device>     forget a device
+//! selfchat-server backup now|list|test-restore|restore
 //! selfchat-server migrate --to postgres
 //! ```
 //!
 //! Every setting has a default, so `selfchat-server run` is enough to start.
+
+mod backup;
+mod mailbox;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -17,7 +25,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use qrcode::render::unicode::Dense1x2;
 use qrcode::QrCode;
 use selfchat_node::iroh_api::{IrohConfig, NodeEndpoint};
-use selfchat_node::{now_ms, Node, NodeConfig};
+use selfchat_node::{now_ms, Node, NodeConfig, StorageKey};
 use selfchat_proto::pairing::PairingLink;
 use tower_http::trace::TraceLayer;
 
@@ -27,6 +35,29 @@ struct Cli {
     /// Where the server keeps its data.
     #[arg(long, global = true, env = "SELFCHAT_DATA_DIR", default_value = default_data_dir())]
     data_dir: PathBuf,
+
+    /// The key that encrypts what the server stores, base64url. Takes the
+    /// place of the key file.
+    #[arg(long, global = true, env = "SELFCHAT_STORAGE_KEY", hide_env_values = true)]
+    storage_key: Option<String>,
+
+    /// Where the storage key is kept. Keep it outside the data folder, so a
+    /// copy of the data folder alone reveals nothing. Made on first start.
+    #[arg(long, global = true, env = "SELFCHAT_STORAGE_KEY_FILE", default_value = default_key_file())]
+    storage_key_file: PathBuf,
+
+    /// Settings file (TOML). Read if it's there; see docs/personal-node.md.
+    #[arg(long, global = true, env = "SELFCHAT_CONFIG")]
+    config: Option<PathBuf>,
+
+    /// The age key backups are encrypted to. Keep a copy: restoring needs
+    /// it. Made on first use.
+    #[arg(long, global = true, env = "SELFCHAT_BACKUP_KEY_FILE", default_value = default_backup_key_file())]
+    backup_key_file: PathBuf,
+
+    /// Where backups go when the config file names no destination.
+    #[arg(long, global = true, env = "SELFCHAT_BACKUP_DIR", default_value = default_backup_dir())]
+    backup_dir: PathBuf,
 
     #[command(subcommand)]
     command: Option<Command>,
@@ -38,10 +69,45 @@ enum Command {
     Run(RunArgs),
     /// Make a one-time pairing code and show it as a QR code for the app.
     Pair(PairArgs),
+    /// Make the storage key file if there isn't one yet, and say where it is.
+    InitKey,
+    /// Paired devices, last contact, mail waiting, files, backups and disk.
+    Status,
+    /// Forget a device: it can't collect mail or backups until it pairs
+    /// again. Give its id, or the start of it shown by `status`.
+    Unpair { device: String },
+    /// Back up the whole server, list backups, or check one restores.
+    #[command(subcommand)]
+    Backup(BackupCommand),
+    /// Who this server holds mail for, limits and keep-for.
+    #[command(subcommand)]
+    Mailbox(mailbox::MailboxCommand),
     /// Move a community server to another database.
     Migrate {
         #[arg(long, value_enum)]
         to: Database,
+    },
+}
+
+#[derive(Subcommand)]
+enum BackupCommand {
+    /// Make a backup now and send it to every destination.
+    Now,
+    /// The backups at each destination.
+    List,
+    /// Restore the newest backup into a temporary folder and open it,
+    /// without touching the running server.
+    TestRestore,
+    /// Restore a backup into a new data folder.
+    Restore {
+        /// Which backup (a name from `backup list`); the newest by default.
+        name: Option<String>,
+        /// The new data folder. Must be empty.
+        #[arg(long)]
+        into: PathBuf,
+        /// Where to write the restored storage key.
+        #[arg(long)]
+        key_out: PathBuf,
     },
 }
 
@@ -83,6 +149,126 @@ enum Database {
     Postgres,
 }
 
+fn load_config(cli: &Cli) -> Result<mailbox::ConfigFile> {
+    match &cli.config {
+        Some(path) => mailbox::read_config(path, true),
+        None => mailbox::read_config(std::path::Path::new(default_config_file()), false),
+    }
+}
+
+fn backup_setup(cli: &Cli, config: backup::BackupConfig, needs_storage_key: bool) -> Result<backup::Setup> {
+    let storage_key = if needs_storage_key { Some(storage_key(cli)?) } else { None };
+    // Make sure the backup key exists before the first backup needs it.
+    if config.recipient.is_none() {
+        backup::load_or_create_identity(&cli.backup_key_file)
+            .with_context(|| format!("couldn't read or make the backup key {}", cli.backup_key_file.display()))?;
+    }
+    Ok(backup::Setup { config, key_file: cli.backup_key_file.clone(), default_dir: cli.backup_dir.clone(), storage_key })
+}
+
+fn default_backup_key_file() -> &'static str {
+    if cfg!(target_os = "linux") {
+        "/etc/selfchat/backup.age"
+    } else {
+        "./selfchat-backup.age"
+    }
+}
+
+fn default_backup_dir() -> &'static str {
+    if cfg!(target_os = "linux") {
+        "/var/lib/selfchat-backups"
+    } else {
+        "./selfchat-backups"
+    }
+}
+
+fn short(id: &str) -> &str {
+    &id[..id.len().min(10)]
+}
+
+fn bytes(b: u64) -> String {
+    const UNITS: [&str; 5] = ["bytes", "KB", "MB", "GB", "TB"];
+    let mut v = b as f64;
+    let mut i = 0;
+    while v >= 1024.0 && i < UNITS.len() - 1 {
+        v /= 1024.0;
+        i += 1;
+    }
+    if i == 0 { format!("{b} bytes") } else { format!("{v:.1} {}", UNITS[i]) }
+}
+
+fn ago(ms: i64) -> String {
+    let secs = (now_ms() - ms).max(0) / 1000;
+    match secs {
+        0..=59 => "just now".into(),
+        60..=3599 => format!("{} minutes ago", secs / 60),
+        3600..=86_399 => format!("{} hours ago", secs / 3600),
+        _ => format!("{} days ago", secs / 86_400),
+    }
+}
+
+async fn status(node: &Node) -> Result<()> {
+    let s = node.status_local().await?;
+    println!("selfchat-server {}", s.version);
+    if let Some(id) = &s.node_id {
+        println!("Node id: {id}");
+    }
+    if s.devices.is_empty() {
+        println!("
+No devices paired yet. Run `selfchat-server pair`.");
+    } else {
+        println!("
+Paired devices:");
+        for d in &s.devices {
+            println!("  {}  last contact {}, {} messages waiting", short(&d.device), ago(d.last_seen), d.waiting);
+        }
+    }
+    println!("
+Messages waiting: {} ({})", s.mail_waiting, bytes(s.mail_bytes));
+    println!("Files: {} ({})", s.files, bytes(s.file_bytes));
+    println!("Backups: {} ({})", s.backups, bytes(s.backup_bytes));
+    match s.disk_free {
+        Some(free) => println!("Disk: {} used, {} free", bytes(s.disk_used), bytes(free)),
+        None => println!("Disk: {} used", bytes(s.disk_used)),
+    }
+    Ok(())
+}
+
+fn default_config_file() -> &'static str {
+    if cfg!(target_os = "linux") {
+        "/etc/selfchat/config.toml"
+    } else {
+        "./selfchat.toml"
+    }
+}
+
+fn default_key_file() -> &'static str {
+    if cfg!(target_os = "linux") {
+        "/etc/selfchat/storage.key"
+    } else {
+        "./selfchat-storage.key"
+    }
+}
+
+/// The storage key, from `--storage-key` or the key file (made if missing).
+fn storage_key(cli: &Cli) -> Result<StorageKey> {
+    if let Some(k) = &cli.storage_key {
+        return StorageKey::decode(k).context("SELFCHAT_STORAGE_KEY isn't a storage key (32 bytes, base64url)");
+    }
+    let path = &cli.storage_key_file;
+    if let (Ok(key_dir), Ok(data)) = (std::fs::canonicalize(path.parent().unwrap_or(path)), std::fs::canonicalize(&cli.data_dir)) {
+        if key_dir.starts_with(&data) {
+            tracing::warn!("the storage key file is inside the data folder, so a copy of the folder can be opened");
+        }
+    }
+    StorageKey::load_or_create(path).with_context(|| {
+        format!(
+            "couldn't read or make the storage key file {}. Run `selfchat-server init-key` as a user who can write there, or set SELFCHAT_STORAGE_KEY",
+            path.display()
+        )
+    })
+}
+
 fn default_data_dir() -> &'static str {
     if cfg!(target_os = "linux") {
         "/var/lib/selfchat"
@@ -96,26 +282,65 @@ async fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "info,tower_http=warn,sqlx=warn".into()),
+                .unwrap_or_else(|_| selfchat_node::DEFAULT_LOG_FILTER.into()),
         )
         .init();
-    let cli = Cli::parse();
-    match cli.command.unwrap_or(Command::Run(RunArgs {
+    let mut cli = Cli::parse();
+    let command = cli.command.take().unwrap_or(Command::Run(RunArgs {
         listen: "0.0.0.0:7480".parse().unwrap(),
         mode: RunMode::PersonalNode,
         max_file_mb: 2048,
         no_iroh: false,
-    })) {
-        Command::Run(args) => run(cli.data_dir, args).await,
-        Command::Pair(args) => pair(cli.data_dir, args).await,
+    }));
+    match command {
+        Command::Run(args) => run(&cli, args).await,
+        Command::Pair(args) => pair(&cli, args).await,
+        Command::Backup(cmd) => {
+            let config = load_config(&cli)?;
+            let needs_key = matches!(cmd, BackupCommand::Now);
+            let setup = backup_setup(&cli, config.backup.unwrap_or_default(), needs_key)?;
+            match cmd {
+                BackupCommand::Now => {
+                    let node = open_node(&cli, None).await?;
+                    let name = backup::run(&node, &setup).await?;
+                    println!("Made {name}.");
+                    Ok(())
+                }
+                BackupCommand::List => backup::list(&setup).await,
+                BackupCommand::TestRestore => backup::test_restore(&setup).await,
+                BackupCommand::Restore { name, into, key_out } => backup::restore(&setup, name.as_deref(), &into, &key_out).await,
+            }
+        }
+        Command::Status => status(&open_node(&cli, None).await?).await,
+        Command::Unpair { device } => {
+            let node = open_node(&cli, None).await?;
+            match node.unpair(&device).await {
+                Ok(id) => println!("Forgot device {}. It can pair again with a new code.", short(&id)),
+                Err(selfchat_node::NodeError::NotFound) => {
+                    bail!("No single paired device starts with \"{device}\". Run `selfchat-server status` to see them.")
+                }
+                Err(e) => return Err(e.into()),
+            }
+            Ok(())
+        }
+        Command::Mailbox(cmd) => mailbox::run(&open_node(&cli, None).await?, cmd).await,
+        Command::InitKey => {
+            storage_key(&cli)?;
+            backup::load_or_create_identity(&cli.backup_key_file)?;
+            println!("The backup key is in {}. Restoring a backup needs it.", cli.backup_key_file.display());
+            println!("The storage key is in {}. Back it up somewhere safe: without it, this server's data can't be read.", cli.storage_key_file.display());
+            Ok(())
+        }
         Command::Migrate { to: Database::Postgres } => {
             bail!("Moving to PostgreSQL arrives with community servers (phase 2). Personal nodes always use SQLite.")
         }
     }
 }
 
-async fn open_node(data_dir: PathBuf, max_file_mb: Option<u64>) -> Result<Node> {
-    let mut cfg = NodeConfig::new(&data_dir);
+async fn open_node(cli: &Cli, max_file_mb: Option<u64>) -> Result<Node> {
+    let data_dir = &cli.data_dir;
+    let mut cfg = NodeConfig::new(data_dir);
+    cfg.storage_key = Some(storage_key(cli)?);
     if let Some(mb) = max_file_mb {
         cfg.max_blob_bytes = mb * 1024 * 1024;
     }
@@ -124,11 +349,28 @@ async fn open_node(data_dir: PathBuf, max_file_mb: Option<u64>) -> Result<Node> 
         .with_context(|| format!("couldn't open the data folder {}", data_dir.display()))
 }
 
-async fn run(data_dir: PathBuf, args: RunArgs) -> Result<()> {
+async fn run(cli: &Cli, args: RunArgs) -> Result<()> {
+    let data_dir = cli.data_dir.clone();
     if !matches!(args.mode, RunMode::PersonalNode) {
         bail!("Community server mode arrives in phase 2. Run with --mode personal-node for now.");
     }
-    let node = open_node(data_dir.clone(), Some(args.max_file_mb)).await?;
+    let node = open_node(cli, Some(args.max_file_mb)).await?;
+    let config = load_config(cli)?;
+    match backup_setup(cli, config.backup.clone().unwrap_or_default(), true) {
+        Ok(setup) => {
+            if setup.every_hours() > 0 {
+                let places: Vec<String> = setup.destinations().iter().map(|d| d.kind.clone()).collect();
+                tracing::info!(every_hours = setup.every_hours(), to = %places.join(", "), "scheduled backups on");
+            }
+            backup::schedule(node.clone(), setup);
+        }
+        Err(e) => tracing::warn!(error = %e, "scheduled backups are off"),
+    }
+    if let Some(m) = config.mailbox {
+        let limits = m.limits(&node.limits().await?);
+        node.apply_command(&selfchat_proto::mailbox::OwnerCommand::SetLimits { limits }).await?;
+        tracing::info!("applied the [mailbox] settings from the config file");
+    }
 
     // Clear expired mail and files every ten minutes.
     let sweeper = node.clone();
@@ -159,12 +401,15 @@ async fn run(data_dir: PathBuf, args: RunArgs) -> Result<()> {
         )
     };
 
-    let app = selfchat_node::http::router(node).layer(TraceLayer::new_for_http());
+    // Spans name the method only: paths carry file hashes, and logs never
+    // hold anything that could identify what a person stores.
+    let app = selfchat_node::http::router(node)
+        .layer(TraceLayer::new_for_http().make_span_with(|req: &axum::http::Request<_>| tracing::info_span!("request", method = %req.method())));
     let listener = tokio::net::TcpListener::bind(args.listen)
         .await
         .with_context(|| format!("couldn't listen on {}. Is something else using that port?", args.listen))?;
     tracing::info!(data = %data_dir.display(), "personal node listening on {}", args.listen);
-    axum::serve(listener, app)
+    axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
         .with_graceful_shutdown(async {
             let _ = tokio::signal::ctrl_c().await;
             tracing::info!("shutting down");
@@ -176,8 +421,8 @@ async fn run(data_dir: PathBuf, args: RunArgs) -> Result<()> {
     Ok(())
 }
 
-async fn pair(data_dir: PathBuf, args: PairArgs) -> Result<()> {
-    let node = open_node(data_dir, None).await?;
+async fn pair(cli: &Cli, args: PairArgs) -> Result<()> {
+    let node = open_node(cli, None).await?;
     let code = node.new_pairing_code().await?;
     // The node's iroh id comes from its key; the running server records its
     // relay so the app's first connection is fast.
@@ -198,7 +443,7 @@ async fn pair(data_dir: PathBuf, args: PairArgs) -> Result<()> {
         .light_color(Dense1x2::Dark)
         .quiet_zone(true)
         .build();
-    println!("\nIn the selfchat app, open Settings → Personal node → Add another, and scan this code:\n");
+    println!("\nIn the selfchat app, open Settings › Mailbox › Add a server that's always on, and paste the link below (or scan this code on a phone):\n");
     println!("{qr}");
     println!("Or paste this link:\n  {link}\n");
     println!("Pairing code {code} works once, for the next 15 minutes.");

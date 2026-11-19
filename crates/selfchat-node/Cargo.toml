@@ -12,6 +12,8 @@ default = ["http"]
 http = ["dep:axum", "dep:futures-util"]
 # The node over iroh: reachable by its key, no domain or open port needed.
 iroh = ["dep:iroh", "dep:iroh-mainline-address-lookup", "dep:iroh-mdns-address-lookup"]
+# Free disk space in the status. The server binary turns it on.
+disk-space = ["dep:fs4"]
 
 [dependencies]
 selfchat-proto.workspace = true
@@ -26,6 +28,12 @@ thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 uuid.workspace = true
+base64.workspace = true
+ed25519-dalek.workspace = true
+chacha20 = "0.9"
+chacha20poly1305 = "0.10"
+zeroize = "1"
+fs4 = { version = "1", optional = true }
 axum = { workspace = true, optional = true }
 futures-util = { workspace = true, optional = true }
 iroh = { version = "1.4", optional = true }
@@ -36,7 +44,18 @@ iroh-mdns-address-lookup = { version = "0.6", optional = true }
 tempfile = "3"
 tower.workspace = true
 http-body-util = "0.1"
+sqlx.workspace = true
+serde_json.workspace = true
+tracing-subscriber.workspace = true
 
 [[test]]
 name = "iroh_api"
+required-features = ["iroh"]
+
+[[test]]
+name = "sync"
+required-features = ["iroh"]
+
+[[test]]
+name = "privacy_check"
 required-features = ["iroh"]
