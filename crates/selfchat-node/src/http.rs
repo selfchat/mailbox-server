@@ -107,6 +107,7 @@ pub fn router(node: Node) -> Router {
         .route("/v1/mailbox", post(deposit).get(fetch))
         .route("/v1/mailbox/ack", post(ack))
         .route("/v1/mailbox/status", get(mailbox_status))
+        .route("/v1/status", get(status))
         .route("/v1/inbox/fetch", post(fetch_inbox))
         .route("/v1/inbox/ack", post(ack_inbox))
         .route("/v1/owner", post(owner_command))
@@ -191,6 +192,11 @@ async fn ack(State(node): State<Node>, method: Method, uri: Uri, headers: Header
         serde_json::from_slice(&body).map_err(|_| ApiError(StatusCode::BAD_REQUEST, "Couldn't read that request.".into()))?;
     node.ack(&cert, &req.ids).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+async fn status(State(node): State<Node>, method: Method, uri: Uri, headers: HeaderMap) -> ApiResult<Json<NodeStatus>> {
+    let cert = authenticate(&node, &method, &uri, &headers, &auth::body_digest(b"")).await?;
+    Ok(Json(node.status(&cert).await?))
 }
 
 async fn mailbox_status(State(node): State<Node>, method: Method, uri: Uri, headers: HeaderMap) -> ApiResult<Json<MailboxStatus>> {

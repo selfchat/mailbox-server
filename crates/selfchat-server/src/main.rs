@@ -5,6 +5,8 @@
 //! selfchat-server pair                show a QR code to pair the app
 //! selfchat-server init-key            make the storage key file
 //! selfchat-server mailbox show        who this server holds mail for
+//! selfchat-server status              devices, mail waiting, disk
+//! selfchat-server unpair <device>     forget a device
 //! selfchat-server migrate --to postgres
 //! ```
 //!
@@ -58,6 +60,11 @@ enum Command {
     Pair(PairArgs),
     /// Make the storage key file if there isn't one yet, and say where it is.
     InitKey,
+    /// Paired devices, last contact, mail waiting, files, backups and disk.
+    Status,
+    /// Forget a device: it can't collect mail or backups until it pairs
+    /// again. Give its id, or the start of it shown by `status`.
+    Unpair { device: String },
     /// Who this server holds mail for, limits and keep-for.
     #[command(subcommand)]
     Mailbox(mailbox::MailboxCommand),
@@ -104,6 +111,58 @@ enum RunMode {
 #[derive(Clone, Copy, ValueEnum)]
 enum Database {
     Postgres,
+}
+
+fn short(id: &str) -> &str {
+    &id[..id.len().min(10)]
+}
+
+fn bytes(b: u64) -> String {
+    const UNITS: [&str; 5] = ["bytes", "KB", "MB", "GB", "TB"];
+    let mut v = b as f64;
+    let mut i = 0;
+    while v >= 1024.0 && i < UNITS.len() - 1 {
+        v /= 1024.0;
+        i += 1;
+    }
+    if i == 0 { format!("{b} bytes") } else { format!("{v:.1} {}", UNITS[i]) }
+}
+
+fn ago(ms: i64) -> String {
+    let secs = (now_ms() - ms).max(0) / 1000;
+    match secs {
+        0..=59 => "just now".into(),
+        60..=3599 => format!("{} minutes ago", secs / 60),
+        3600..=86_399 => format!("{} hours ago", secs / 3600),
+        _ => format!("{} days ago", secs / 86_400),
+    }
+}
+
+async fn status(node: &Node) -> Result<()> {
+    let s = node.status_local().await?;
+    println!("selfchat-server {}", s.version);
+    if let Some(id) = &s.node_id {
+        println!("Node id: {id}");
+    }
+    if s.devices.is_empty() {
+        println!("
+No devices paired yet. Run `selfchat-server pair`.");
+    } else {
+        println!("
+Paired devices:");
+        for d in &s.devices {
+            println!("  {}  last contact {}, {} messages waiting", short(&d.device), ago(d.last_seen), d.waiting);
+        }
+    }
+    println!("
+Messages waiting: {} ({})", s.mail_waiting, bytes(s.mail_bytes));
+    println!("Files: {} ({})", s.files, bytes(s.file_bytes));
+    println!("Backups: {} ({})", s.backups, bytes(s.backup_bytes));
+    match s.disk_free {
+        Some(free) => println!("Disk: {} used, {} free", bytes(s.disk_used), bytes(free)),
+        None => println!("Disk: {} used", bytes(s.disk_used)),
+    }
+    Ok(())
 }
 
 fn default_config_file() -> &'static str {
@@ -167,6 +226,18 @@ async fn main() -> Result<()> {
     match command {
         Command::Run(args) => run(&cli, args).await,
         Command::Pair(args) => pair(&cli, args).await,
+        Command::Status => status(&open_node(&cli, None).await?).await,
+        Command::Unpair { device } => {
+            let node = open_node(&cli, None).await?;
+            match node.unpair(&device).await {
+                Ok(id) => println!("Forgot device {}. It can pair again with a new code.", short(&id)),
+                Err(selfchat_node::NodeError::NotFound) => {
+                    bail!("No single paired device starts with \"{device}\". Run `selfchat-server status` to see them.")
+                }
+                Err(e) => return Err(e.into()),
+            }
+            Ok(())
+        }
         Command::Mailbox(cmd) => mailbox::run(&open_node(&cli, None).await?, cmd).await,
         Command::InitKey => {
             storage_key(&cli)?;

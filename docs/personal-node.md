@@ -48,6 +48,17 @@ the installer), the `selfchat-key` volume with Docker, or the
 `SELFCHAT_STORAGE_KEY` variable. Back it up with your data: without it,
 the data can't be read. Logs never name people, inboxes or sizes.
 
+## What it's doing
+
+```sh
+selfchat-server status            # devices, last contact, mail waiting, files, backups, disk
+selfchat-server unpair 3fQ9xK     # forget a lost device (its id, or the start of it)
+```
+
+An unpaired device is refused from then on, even though it's still yours,
+until you pair it again with a new code. The app's Mailbox settings show
+the same numbers.
+
 ## Holding mail for friends
 
 Your node can also hold mail for friends you choose, so they get messages

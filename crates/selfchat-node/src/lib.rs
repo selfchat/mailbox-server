@@ -18,6 +18,7 @@ pub mod files;
 mod legacy;
 pub mod limits;
 pub mod mailbox;
+mod status;
 pub mod vault;
 
 use std::path::PathBuf;
@@ -103,7 +104,7 @@ impl NodeError {
 }
 
 /// What this node can do, for `Info` and `/.well-known/selfchat`.
-pub const FEATURES: &[&str] = &["mailbox", "blobs", "backup", "inbox"];
+pub const FEATURES: &[&str] = &["mailbox", "blobs", "backup", "inbox", "status"];
 
 #[derive(Debug, Clone)]
 pub struct NodeConfig {
@@ -280,6 +281,10 @@ impl Node {
             .execute(&mut *tx)
             .await?;
         self.upsert_device(&mut tx, cert, now).await?;
+        sqlx::query("DELETE FROM revoked_devices WHERE tag = ?")
+            .bind(self.device_tag(&cert.device))
+            .execute(&mut *tx)
+            .await?;
         tx.commit().await?;
         tracing::info!("paired a device");
         Ok(cert.identity.clone())
@@ -301,6 +306,13 @@ impl Node {
     /// registering devices the owner adds later. Returns the identity.
     pub async fn authorize(&self, cert: &DeviceCert) -> Result<String> {
         if !self.is_owner(&cert.identity).await? {
+            return Err(NodeError::NotPaired);
+        }
+        let revoked = sqlx::query("SELECT 1 FROM revoked_devices WHERE tag = ?")
+            .bind(self.device_tag(&cert.device))
+            .fetch_optional(self.db())
+            .await?;
+        if revoked.is_some() {
             return Err(NodeError::NotPaired);
         }
         let mut conn = self.db().acquire().await?;

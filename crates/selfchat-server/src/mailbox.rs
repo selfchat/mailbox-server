@@ -17,14 +17,22 @@ pub enum MailboxCommand {
     /// Hold mail for an inbox. The app shows a friend's inbox id when you
     /// offer to hold their mail.
     Hold {
+        /// Inbox ids may start with a hyphen.
+        #[arg(allow_hyphen_values = true)]
         inbox: String,
         #[command(flatten)]
         limits: InboxArgs,
     },
     /// Stop holding mail for an inbox, and delete what's held.
-    Release { inbox: String },
+    Release {
+        #[arg(allow_hyphen_values = true)]
+        inbox: String,
+    },
     /// Delete what's held for an inbox, but keep holding new mail.
-    Clear { inbox: String },
+    Clear {
+        #[arg(allow_hyphen_values = true)]
+        inbox: String,
+    },
     /// Limits for everyone. Only the settings you name change.
     Limits(LimitArgs),
 }

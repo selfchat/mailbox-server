@@ -16,6 +16,7 @@ pub(crate) async fn migrate(node: &Node) -> Result<()> {
     }
     let v = node.vault();
     let data = &node.config().data_dir;
+    let had_data = sqlx::query("SELECT 1 FROM old_owners LIMIT 1").fetch_optional(node.db()).await?.is_some();
     let mut old_files = Vec::new();
     let mut tx = node.db().begin().await?;
 
@@ -110,6 +111,8 @@ pub(crate) async fn migrate(node: &Node) -> Result<()> {
     // Old plain pages would linger in free space and the WAL otherwise.
     sqlx::query("VACUUM").execute(node.db()).await?;
     sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)").execute(node.db()).await?;
-    tracing::info!("moved this data folder to sealed storage");
+    if had_data {
+        tracing::info!("moved this data folder to sealed storage");
+    }
     Ok(())
 }

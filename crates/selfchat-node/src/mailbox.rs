@@ -121,6 +121,7 @@ impl Node {
                 s.limits = limits.clone();
                 self.store_settings(&s).await
             }
+            OwnerCommand::Unpair { .. } => self.apply_unpair(cmd).await,
             _ => Err(NodeError::Unsupported),
         }
     }

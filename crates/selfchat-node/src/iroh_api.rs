@@ -229,6 +229,10 @@ pub async fn handle(node: &Node, remote: &str, req: NodeRequest) -> NodeResponse
                 node.owner_command(&command).await?;
                 NodeResponse::Ok
             }
+            NodeRequest::Status { cert } => {
+                check_cert(&cert, remote)?;
+                NodeResponse::Status { status: node.status(&cert).await? }
+            }
             NodeRequest::MailboxStatus { cert } => {
                 check_cert(&cert, remote)?;
                 NodeResponse::MailboxStatus { status: node.mailbox_status(&cert).await? }
