@@ -5,11 +5,12 @@ you're away. It only ever stores encrypted data: it can't read your messages,
 photos or backups, even if someone else runs it.
 
 Good places for one: a Linux PC that stays on, a Raspberry Pi, a NAS, or a
-small VPS. On Windows or macOS, use **Settings → Personal node → Use this PC
-as my personal node** in the app instead.
+small VPS. On Windows or macOS, you can turn on **Settings › Mailbox › Built-in
+mailbox** in the app instead.
 
 Step-by-step for a Raspberry Pi, a NAS or a VPS: [setup.md](setup.md),
-published with each release in selfchat/releases.
+published with each release in selfchat/releases. To try one quickly in
+Docker: [docker.md](docker.md).
 
 ## One command
 
@@ -18,7 +19,8 @@ curl -fsSL https://github.com/selfchat/releases/releases/download/server-v0.11.0
 ```
 
 It installs `selfchat-server`, starts it with your machine, and shows a QR
-code. In the app, open **Settings → Personal node** and paste or scan it.
+code. In the app, open **Settings › Mailbox › Add a server that's always on** and
+paste the link.
 
 The node is reached by its own key over iroh, like your devices, so it works
 behind a home router: no domain, certificate or port forwarding needed.

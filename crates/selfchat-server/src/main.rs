@@ -443,7 +443,7 @@ async fn pair(cli: &Cli, args: PairArgs) -> Result<()> {
         .light_color(Dense1x2::Dark)
         .quiet_zone(true)
         .build();
-    println!("\nIn the selfchat app, open Settings → Personal node → Add another, and scan this code:\n");
+    println!("\nIn the selfchat app, open Settings › Mailbox › Add a server that's always on, and paste the link below (or scan this code on a phone):\n");
     println!("{qr}");
     println!("Or paste this link:\n  {link}\n");
     println!("Pairing code {code} works once, for the next 15 minutes.");
