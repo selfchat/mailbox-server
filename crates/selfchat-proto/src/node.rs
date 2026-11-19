@@ -18,12 +18,33 @@
 //! An envelope's ciphertext is a serialized [`crate::dm::Request`], exactly
 //! what the sender would have sent the device directly. The node can't read
 //! the MLS inside it.
+//!
+//! From 0.10 a node is also a **mailbox** for chosen friends
+//! ([`crate::mailbox`]):
+//!
+//! - Deposits may name an opaque inbox (v2 envelopes); the node refuses
+//!   inboxes not on its allow-list before storing anything.
+//! - Whoever holds an inbox key **fetches** and **acks** that inbox's mail
+//!   ([`NodeRequest::FetchInbox`], [`NodeRequest::AckInbox`]). The device is
+//!   the one that connected.
+//! - The owner's devices change the allow-list, limits and keep-for with
+//!   [`NodeRequest::Owner`], and read [`NodeRequest::MailboxStatus`] and
+//!   [`NodeRequest::Status`].
+//! - The owner's personal nodes copy mail and backups from each other
+//!   ([`NodeRequest::SyncPull`], [`NodeRequest::SyncBackup`]). A node answers
+//!   these only for nodes its owner listed with
+//!   [`crate::mailbox::OwnerCommand::SetSiblings`].
+//!
+//! [`NodeResponse::Info`] lists `features`, so apps know what an older node
+//! can't do: `"inbox"` (v2 deposits, inbox fetch, owner commands),
+//! `"status"`, `"backups"` (several kept), `"sync"`.
 
 use serde::{Deserialize, Serialize};
 
-use crate::api::MailboxItem;
+use crate::api::{BackupInfo, MailboxItem, NodeStatus};
 use crate::envelope::Envelope;
 use crate::identity::DeviceCert;
+use crate::mailbox::{MailboxSettings, MailboxStatus, SignedCommand};
 
 /// ALPN for apps talking to a personal node, version 1.
 pub const ALPN: &[u8] = b"selfchat/node/1";
@@ -66,12 +87,46 @@ pub enum NodeRequest {
     /// identity may ask, so a new device restores with just the recovery
     /// words.
     GetBackup { cert: DeviceCert, offset: u64 },
+
+    // From 0.10 ---------------------------------------------------------------
+    /// Mail for the inbox this key collects ([`crate::inbox::InboxKey`]),
+    /// not yet acked by the connecting device, oldest first.
+    FetchInbox { key: String, limit: u32 },
+    /// "This device has these; drop them for it." Mail is deleted once
+    /// every device that fetched from the inbox has acked it.
+    AckInbox { key: String, ids: Vec<String> },
+    /// A change only the owner may make.
+    Owner { command: SignedCommand },
+    /// The owner-only view of what's held. Answered with
+    /// [`NodeResponse::MailboxStatus`].
+    MailboxStatus { cert: DeviceCert },
+    /// Devices, mail waiting, files, backups and disk use. Answered with
+    /// [`NodeResponse::Status`].
+    Status { cert: DeviceCert },
+    /// The owner's backups the node keeps, newest first. Answered with
+    /// [`NodeResponse::Backups`].
+    ListBackups { cert: DeviceCert },
+    /// Part of one kept backup, by its `updated_at`.
+    GetBackupAt { cert: DeviceCert, at: i64, offset: u64 },
+    /// From a sibling node: changes after `after` (0 for everything).
+    /// Answered with [`NodeResponse::Sync`].
+    SyncPull { after: u64, limit: u32 },
+    /// From a sibling node: part of one of the owner's backups.
+    SyncBackup { identity: String, at: i64, offset: u64 },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum NodeResponse {
-    Info { protocol: u32, version: String, paired: bool },
+    Info {
+        protocol: u32,
+        version: String,
+        paired: bool,
+        /// What this node can do; see the module docs. Empty from nodes
+        /// before 0.10.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        features: Vec<String>,
+    },
     /// Paired; the node now holds mail for this identity.
     Paired { owner: String },
     Ok,
@@ -79,11 +134,58 @@ pub enum NodeResponse {
     /// One key package per device that had one left.
     #[serde(rename_all = "camelCase")]
     KeyPackages { key_packages: Vec<String> },
-    Error { message: String, retry: bool },
+    Error {
+        message: String,
+        retry: bool,
+        /// Why, for apps to act on. Left out by nodes before 0.10.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        code: Option<ErrorCode>,
+    },
     /// Part of a file or backup (base64), the whole size, and for backups
     /// when it was made (milliseconds since the epoch).
     #[serde(rename_all = "camelCase")]
     Part { data: String, total: u64, updated_at: Option<i64> },
+    Status { status: NodeStatus },
+    MailboxStatus { status: MailboxStatus },
+    Backups { backups: Vec<BackupInfo> },
+    /// Changes in order. Ask again from `next` while `more` is true.
+    Sync { changes: Vec<SyncChange>, next: u64, more: bool },
+}
+
+/// Why a request failed, in [`NodeResponse::Error`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub enum ErrorCode {
+    /// The inbox or the mailbox is at its limit. Try the next mailbox.
+    Full,
+    /// This mailbox doesn't hold mail for that inbox or person. Try the
+    /// next mailbox.
+    NotHeld,
+    /// Too many requests from you; wait a little.
+    RateLimited,
+    /// Only the owner's devices, or listed devices, may do that.
+    NotAllowed,
+    /// The command was signed before the last one this node took from that
+    /// device. Sign it again with the current time.
+    Replayed,
+}
+
+/// One change a sibling node copies, in [`NodeResponse::Sync`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum SyncChange {
+    /// New mail. `id` is the same on every node, so acks match up.
+    #[serde(rename_all = "camelCase")]
+    Mail { id: String, envelope: Envelope, received_at: i64 },
+    /// A device collected this mail.
+    Acked { id: String, device: String },
+    /// This mail is gone (collected by everyone, expired or cleared).
+    Removed { id: String },
+    /// A new backup of an owner's; fetch it with [`NodeRequest::SyncBackup`].
+    Backup { identity: String, info: BackupInfo },
+    /// The owner changed the mailbox's settings.
+    Settings { settings: MailboxSettings },
 }
 
 #[cfg(test)]
@@ -98,5 +200,32 @@ mod tests {
         assert_eq!(json, r#"{"type":"claimKeyPackages","identity":"abc"}"#);
         let frame = encode_frame(&req).unwrap();
         assert_eq!(decode_frame_body::<NodeRequest>(&frame[4..]).unwrap(), req);
+    }
+
+    #[test]
+    fn info_and_errors_stay_compatible() {
+        // What a 0.9 node sends still reads.
+        let old: NodeResponse = serde_json::from_str(r#"{"type":"info","protocol":1,"version":"0.9.0","paired":true}"#).unwrap();
+        assert_eq!(old, NodeResponse::Info { protocol: 1, version: "0.9.0".into(), paired: true, features: vec![] });
+        let old: NodeResponse = serde_json::from_str(r#"{"type":"error","message":"no","retry":false}"#).unwrap();
+        assert_eq!(old, NodeResponse::Error { message: "no".into(), retry: false, code: None });
+        // A 0.9 app reading a 0.10 error ignores the code.
+        #[derive(Deserialize, Debug, PartialEq)]
+        #[serde(tag = "type", rename_all = "camelCase")]
+        enum OldResponse {
+            Error { message: String, retry: bool },
+        }
+        let new = NodeResponse::Error { message: "full".into(), retry: true, code: Some(ErrorCode::Full) };
+        let json = serde_json::to_string(&new).unwrap();
+        assert!(json.contains(r#""code":"full""#), "{json}");
+        assert_eq!(serde_json::from_str::<OldResponse>(&json).unwrap(), OldResponse::Error { message: "full".into(), retry: true });
+    }
+
+    #[test]
+    fn new_requests_are_tagged() {
+        let req = NodeRequest::FetchInbox { key: "k".into(), limit: 5 };
+        assert_eq!(serde_json::to_string(&req).unwrap(), r#"{"type":"fetchInbox","key":"k","limit":5}"#);
+        let req = NodeRequest::SyncPull { after: 3, limit: 100 };
+        assert_eq!(serde_json::to_string(&req).unwrap(), r#"{"type":"syncPull","after":3,"limit":100}"#);
     }
 }

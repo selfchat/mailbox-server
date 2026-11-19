@@ -24,6 +24,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
 use crate::identity::DeviceCert;
+pub use crate::mailbox::{MailboxOffer, MailboxReply};
 
 /// ALPN for device-to-device messaging, version 1.
 pub const ALPN: &[u8] = b"selfchat/dm/1";
@@ -62,6 +63,16 @@ pub enum Request {
     /// "Send me part of a file you sent or received", from `offset`, at most
     /// [`BLOB_CHUNK`] bytes. Answered with [`Response::Blob`].
     Blob { from: DeviceCert, id: String, offset: u64 },
+    /// A note between a person's own devices (closing a chat, clearing or
+    /// deleting messages for yourself). `sealed` is encrypted with a key only
+    /// that person's devices have, derived from their recovery words by the
+    /// app. The receiver checks `from` is certified by its own identity and
+    /// ignores it otherwise. Older apps answer with an error.
+    ///
+    /// Like [`Self::Mls`], it may be deposited on the person's own mailboxes
+    /// for their devices that are offline: mailboxes never read what an
+    /// envelope carries.
+    Own { from: DeviceCert, sealed: String },
 }
 
 impl Request {
@@ -73,7 +84,8 @@ impl Request {
             | Self::Welcome { from, .. }
             | Self::Mls { from, .. }
             | Self::Typing { from, .. }
-            | Self::Blob { from, .. } => from,
+            | Self::Blob { from, .. }
+            | Self::Own { from, .. } => from,
         }
     }
 }
@@ -218,6 +230,21 @@ pub enum AppMessage {
     },
     /// The chat's title or members changed.
     Chat { info: ChatInfo },
+    /// Deletes a message for everyone. The author may delete their own
+    /// messages; in a group with an owner, people who may edit the group
+    /// ([`Grant::edit_group`], and the owner) may delete anyone's. Apps check
+    /// this like [`Self::Pin`] and ignore deletes the sender wasn't allowed
+    /// to make. Apps before 0.10 read it as [`Self::Unknown`], so the
+    /// message stays for them.
+    Delete { id: String },
+    /// "I'll hold your mail on my mailbox." Sent in a direct chat. Answered
+    /// with [`Self::MailboxReply`].
+    MailboxOffer(MailboxOffer),
+    /// Accepts or declines a [`Self::MailboxOffer`].
+    MailboxReply(MailboxReply),
+    /// "I've stopped holding your mail there" (from the mailbox's owner) or
+    /// "Stop holding my mail there" (from the person it held mail for).
+    MailboxStop { mailbox: String },
     /// A kind of message from a newer app. Ignored, so new kinds never
     /// break older apps.
     #[serde(other)]
@@ -391,6 +418,96 @@ mod rich_tests {
     fn unknown_kinds_are_ignored() {
         let m: AppMessage = serde_json::from_str(r#"{"t":"somethingNew","x":1}"#).unwrap();
         assert_eq!(m, AppMessage::Unknown);
+    }
+}
+
+#[cfg(test)]
+mod own_tests {
+    use super::*;
+    use crate::identity::{DeviceKey, RecoveryWords};
+
+    #[test]
+    fn own_notes_are_tagged_and_round_trip() {
+        let cert = RecoveryWords::generate().identity().certify(&DeviceKey::generate(), 1);
+        let req = Request::Own { from: cert.clone(), sealed: encode_bytes(b"sealed") };
+        let json = serde_json::to_string(&req).unwrap();
+        assert!(json.starts_with(r#"{"type":"own","from":"#), "{json}");
+        assert!(json.ends_with(r#","sealed":"c2VhbGVk"}"#), "{json}");
+        let back: Request = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, req);
+        assert_eq!(back.from(), &cert);
+    }
+
+    #[test]
+    fn own_notes_fit_in_an_inbox_envelope() {
+        // Mailboxes store what they're given without reading it, so a
+        // sealed note deposits exactly like an MLS message.
+        let cert = RecoveryWords::generate().identity().certify(&DeviceKey::generate(), 1);
+        let req = Request::Own { from: cert, sealed: encode_bytes(&[9; 300]) };
+        let bytes = serde_json::to_vec(&req).unwrap();
+        let inbox = crate::inbox::InboxKey::derive(&[1; 32], "node").id();
+        let env = crate::envelope::Envelope::for_inbox(&inbox, &bytes, 5).unwrap();
+        env.validate().unwrap();
+        assert_eq!(serde_json::from_slice::<Request>(&env.payload().unwrap()).unwrap(), req);
+    }
+}
+
+#[cfg(test)]
+mod delete_tests {
+    use super::*;
+
+    /// `AppMessage` as apps before 0.10 had it, cut down to the parts that
+    /// matter here: known kinds and the `Unknown` catch-all.
+    #[derive(Debug, PartialEq, Deserialize)]
+    #[serde(tag = "t", rename_all = "camelCase")]
+    enum OldAppMessage {
+        Pin { id: String, on: bool },
+        #[serde(other)]
+        Unknown,
+    }
+
+    #[test]
+    fn deletes_are_tagged() {
+        let m = AppMessage::Delete { id: "m1".into() };
+        let json = serde_json::to_string(&m).unwrap();
+        assert_eq!(json, r#"{"t":"delete","id":"m1"}"#);
+        assert_eq!(serde_json::from_str::<AppMessage>(&json).unwrap(), m);
+    }
+
+    #[test]
+    fn older_apps_ignore_deletes_and_mailbox_messages() {
+        let offer = AppMessage::MailboxOffer(MailboxOffer {
+            id: "o1".into(),
+            mailbox: "node".into(),
+            relay: None,
+            limit_bytes: Some(1 << 30),
+            keep: Some(crate::mailbox::Keep::Forever),
+        });
+        let reply = AppMessage::MailboxReply(MailboxReply { id: "o1".into(), accept: true, inbox: Some("x".into()) });
+        let stop = AppMessage::MailboxStop { mailbox: "node".into() };
+        for m in [AppMessage::Delete { id: "m1".into() }, offer, reply, stop] {
+            let json = serde_json::to_string(&m).unwrap();
+            assert_eq!(serde_json::from_str::<OldAppMessage>(&json).unwrap(), OldAppMessage::Unknown, "{json}");
+            assert_eq!(serde_json::from_str::<AppMessage>(&json).unwrap(), m);
+        }
+        // Kinds older apps know still read the same.
+        let pin = serde_json::to_string(&AppMessage::Pin { id: "m1".into(), on: true }).unwrap();
+        assert_eq!(serde_json::from_str::<OldAppMessage>(&pin).unwrap(), OldAppMessage::Pin { id: "m1".into(), on: true });
+    }
+
+    #[test]
+    fn mailbox_offers_are_flat() {
+        let m = AppMessage::MailboxOffer(MailboxOffer {
+            id: "o1".into(),
+            mailbox: "node".into(),
+            relay: None,
+            limit_bytes: None,
+            keep: Some(crate::mailbox::Keep::Days(7)),
+        });
+        assert_eq!(
+            serde_json::to_string(&m).unwrap(),
+            r#"{"t":"mailboxOffer","id":"o1","mailbox":"node","keep":{"days":7}}"#
+        );
     }
 }
 
