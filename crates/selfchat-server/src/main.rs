@@ -4,10 +4,13 @@
 //! selfchat-server run                 start (personal node mode for now)
 //! selfchat-server pair                show a QR code to pair the app
 //! selfchat-server init-key            make the storage key file
+//! selfchat-server mailbox show        who this server holds mail for
 //! selfchat-server migrate --to postgres
 //! ```
 //!
 //! Every setting has a default, so `selfchat-server run` is enough to start.
+
+mod mailbox;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -39,6 +42,10 @@ struct Cli {
     #[arg(long, global = true, env = "SELFCHAT_STORAGE_KEY_FILE", default_value = default_key_file())]
     storage_key_file: PathBuf,
 
+    /// Settings file (TOML). Read if it's there; see docs/personal-node.md.
+    #[arg(long, global = true, env = "SELFCHAT_CONFIG")]
+    config: Option<PathBuf>,
+
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -51,6 +58,9 @@ enum Command {
     Pair(PairArgs),
     /// Make the storage key file if there isn't one yet, and say where it is.
     InitKey,
+    /// Who this server holds mail for, limits and keep-for.
+    #[command(subcommand)]
+    Mailbox(mailbox::MailboxCommand),
     /// Move a community server to another database.
     Migrate {
         #[arg(long, value_enum)]
@@ -94,6 +104,14 @@ enum RunMode {
 #[derive(Clone, Copy, ValueEnum)]
 enum Database {
     Postgres,
+}
+
+fn default_config_file() -> &'static str {
+    if cfg!(target_os = "linux") {
+        "/etc/selfchat/config.toml"
+    } else {
+        "./selfchat.toml"
+    }
 }
 
 fn default_key_file() -> &'static str {
@@ -149,6 +167,7 @@ async fn main() -> Result<()> {
     match command {
         Command::Run(args) => run(&cli, args).await,
         Command::Pair(args) => pair(&cli, args).await,
+        Command::Mailbox(cmd) => mailbox::run(&open_node(&cli, None).await?, cmd).await,
         Command::InitKey => {
             storage_key(&cli)?;
             println!("The storage key is in {}. Back it up somewhere safe: without it, this server's data can't be read.", cli.storage_key_file.display());
@@ -178,6 +197,15 @@ async fn run(cli: &Cli, args: RunArgs) -> Result<()> {
         bail!("Community server mode arrives in phase 2. Run with --mode personal-node for now.");
     }
     let node = open_node(cli, Some(args.max_file_mb)).await?;
+    let config = match &cli.config {
+        Some(path) => mailbox::read_config(path, true)?,
+        None => mailbox::read_config(std::path::Path::new(default_config_file()), false)?,
+    };
+    if let Some(m) = config.mailbox {
+        let limits = m.limits(&node.limits().await?);
+        node.apply_command(&selfchat_proto::mailbox::OwnerCommand::SetLimits { limits }).await?;
+        tracing::info!("applied the [mailbox] settings from the config file");
+    }
 
     // Clear expired mail and files every ten minutes.
     let sweeper = node.clone();

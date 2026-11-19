@@ -155,7 +155,7 @@ pub async fn handle(node: &Node, remote: &str, req: NodeRequest) -> NodeResponse
                 protocol: selfchat_proto::PROTOCOL_VERSION,
                 version: env!("CARGO_PKG_VERSION").into(),
                 paired: node.is_paired().await?,
-                features: vec![],
+                features: crate::FEATURES.iter().map(|f| f.to_string()).collect(),
             },
             NodeRequest::Pair { code, cert } => {
                 check_cert(&cert, remote)?;
@@ -215,6 +215,20 @@ pub async fn handle(node: &Node, remote: &str, req: NodeRequest) -> NodeResponse
                     updated_at: Some(info.updated_at),
                 }
             }
+            NodeRequest::FetchInbox { key, limit } => NodeResponse::Mail { items: node.fetch_inbox(&key, remote, limit).await? },
+            NodeRequest::AckInbox { key, ids } => {
+                node.ack_inbox(&key, remote, &ids).await?;
+                NodeResponse::Ok
+            }
+            NodeRequest::Owner { command } => {
+                check_cert(&command.cert, remote)?;
+                node.owner_command(&command).await?;
+                NodeResponse::Ok
+            }
+            NodeRequest::MailboxStatus { cert } => {
+                check_cert(&cert, remote)?;
+                NodeResponse::MailboxStatus { status: node.mailbox_status(&cert).await? }
+            }
             _ => return Err(NodeError::Unsupported),
         })
     }
@@ -224,8 +238,7 @@ pub async fn handle(node: &Node, remote: &str, req: NodeRequest) -> NodeResponse
         if retry {
             tracing::warn!(error = %e, "node request failed");
         }
-        let code = matches!(e, NodeError::Full).then_some(selfchat_proto::node::ErrorCode::Full);
-        NodeResponse::Error { message: e.to_string(), retry, code }
+        NodeResponse::Error { message: e.to_string(), retry, code: e.code() }
     })
 }
 

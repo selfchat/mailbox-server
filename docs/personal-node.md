@@ -48,6 +48,41 @@ the installer), the `selfchat-key` volume with Docker, or the
 `SELFCHAT_STORAGE_KEY` variable. Back it up with your data: without it,
 the data can't be read. Logs never name people, inboxes or sizes.
 
+## Holding mail for friends
+
+Your node can also hold mail for friends you choose, so they get messages
+while their own devices are off. Offer it from the app; once a friend
+accepts, your app adds them. Mail for anyone else is refused before
+anything is stored.
+
+Friends are listed by an inbox id, not by name: the node can't tell who
+they are, only your app can. To see and change it on the server:
+
+```sh
+selfchat-server mailbox show                       # who, how much, limits
+selfchat-server mailbox limits --per-person-mb 512 --keep-days 14
+selfchat-server mailbox limits --total-mb unlimited --when-full delete-oldest
+selfchat-server mailbox hold <inbox id> --keep-forever
+selfchat-server mailbox clear <inbox id>           # delete what's held
+selfchat-server mailbox release <inbox id>         # stop, and delete it
+```
+
+When a limit is reached the node refuses new mail, so the sender's app
+tries your friend's next mailbox. Choose `delete-oldest` to make room
+instead.
+
+The same limits can go in the config file (`/etc/selfchat/config.toml`, or
+`--config`). They're applied each time the server starts, over whatever
+the app set:
+
+```toml
+[mailbox]
+total_mb = 4096          # leave out for unlimited
+per_person_mb = 512      # leave out for unlimited
+keep_days = 30           # or: keep_forever = true
+when_full = "refuse"     # or "delete-oldest"
+```
+
 ## Settings
 
 Every setting has a default. Flags and environment variables:
@@ -58,5 +93,6 @@ Every setting has a default. Flags and environment variables:
 | `--listen` | `SELFCHAT_LISTEN` | `0.0.0.0:7480` |
 | `--max-file-mb` | `SELFCHAT_MAX_FILE_MB` | `2048` |
 | `--public-url` (pair) | `SELFCHAT_PUBLIC_URL` | `http://localhost:7480` |
+| `--config` | `SELFCHAT_CONFIG` | `/etc/selfchat/config.toml` if it's there |
 | `--storage-key-file` | `SELFCHAT_STORAGE_KEY_FILE` | `/etc/selfchat/storage.key` |
 | `--storage-key` | `SELFCHAT_STORAGE_KEY` | read from the key file |

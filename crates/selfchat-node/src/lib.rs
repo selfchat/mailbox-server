@@ -16,6 +16,7 @@ pub mod iroh_api;
 
 pub mod files;
 mod legacy;
+pub mod mailbox;
 pub mod vault;
 
 use std::path::PathBuf;
@@ -33,7 +34,7 @@ use files::{remove_if_exists, SealedReader, SealedWriter};
 pub use vault::StorageKey;
 use vault::Vault;
 
-const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+pub(crate) const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 const META_VAULT_CHECK: &str = "vault_check";
 
 #[derive(Debug, thiserror::Error)]
@@ -59,6 +60,12 @@ pub enum NodeError {
     BadUpload(u64),
     #[error("This personal node can't do that yet. Update it to the latest version.")]
     Unsupported,
+    #[error("This mailbox doesn't hold mail for that inbox.")]
+    NotHeld,
+    #[error("That change was signed before the last one. Try again.")]
+    Replayed,
+    #[error("{0}")]
+    Auth(selfchat_proto::auth::AuthError),
     #[error("This data folder is encrypted with a different storage key. Use the key it was made with.")]
     WrongKey,
     #[error("Stored data couldn't be decrypted.")]
@@ -74,6 +81,23 @@ pub enum NodeError {
 }
 
 pub type Result<T> = std::result::Result<T, NodeError>;
+
+impl NodeError {
+    /// The code apps act on, in [`selfchat_proto::node::NodeResponse::Error`].
+    pub fn code(&self) -> Option<selfchat_proto::node::ErrorCode> {
+        use selfchat_proto::node::ErrorCode;
+        Some(match self {
+            Self::Full => ErrorCode::Full,
+            Self::NotHeld | Self::UnknownRecipient => ErrorCode::NotHeld,
+            Self::NotPaired => ErrorCode::NotAllowed,
+            Self::Replayed => ErrorCode::Replayed,
+            _ => return None,
+        })
+    }
+}
+
+/// What this node can do, for `Info` and `/.well-known/selfchat`.
+pub const FEATURES: &[&str] = &["mailbox", "blobs", "backup", "inbox"];
 
 #[derive(Debug, Clone)]
 pub struct NodeConfig {
@@ -370,28 +394,25 @@ impl Node {
 
     // Mailbox ------------------------------------------------------------------
 
-    /// Stores mail for one of this node's owners. Anyone may deposit; the
-    /// envelope does not say who sent it.
+    /// Stores mail for one of this node's owners (v1, by identity) or for an
+    /// inbox on its allow-list (v2). Anyone may deposit; the envelope does
+    /// not say who sent it. Refused before anything is stored if the node
+    /// doesn't hold mail for the recipient or there's no room.
     pub async fn deposit(&self, env: &Envelope) -> Result<String> {
+        let json = serde_json::to_string(env).expect("envelope serializes");
+        let size = json.len() as u64;
         let slot = match env.validate()? {
             Recipient::Identity(id) => {
                 let identity = id.encode();
                 if !self.is_owner(&identity).await? {
                     return Err(NodeError::UnknownRecipient);
                 }
-                self.owner_tag(&identity)
+                let slot = self.owner_tag(&identity);
+                self.make_room(&slot, Some(self.inner.cfg.max_mail_bytes_per_owner), size).await?;
+                slot
             }
-            Recipient::Inbox(_) => return Err(NodeError::Unsupported),
+            Recipient::Inbox(id) => self.inbox_deposit_slot(&id, size).await?,
         };
-        let json = serde_json::to_string(env).expect("envelope serializes");
-        let used: i64 = sqlx::query("SELECT COALESCE(SUM(size), 0) FROM mail WHERE slot = ?")
-            .bind(&slot)
-            .fetch_one(self.db())
-            .await?
-            .get(0);
-        if used as u64 + json.len() as u64 > self.inner.cfg.max_mail_bytes_per_owner {
-            return Err(NodeError::Full);
-        }
         let id = uuid::Uuid::new_v4().to_string();
         sqlx::query("INSERT INTO mail (id, slot, envelope, size, received_at) VALUES (?, ?, ?, ?, ?)")
             .bind(&id)
@@ -644,11 +665,15 @@ impl Node {
 
     /// Deletes expired mail, blobs and pairing codes. Run every few minutes.
     pub async fn sweep(&self, now: i64) -> Result<Swept> {
-        let mail = sqlx::query("DELETE FROM mail WHERE received_at < ?")
-            .bind(now - self.inner.cfg.mail_ttl_ms)
-            .execute(self.db())
-            .await?
-            .rows_affected();
+        let mut mail = 0;
+        if let Some(keep) = self.owner_keep_ms().await? {
+            mail += sqlx::query("DELETE FROM mail WHERE slot IN (SELECT tag FROM owners) AND received_at < ?")
+                .bind(now - keep)
+                .execute(self.db())
+                .await?
+                .rows_affected();
+        }
+        mail += self.sweep_inboxes(now).await?;
         let expired: Vec<String> = sqlx::query("SELECT tag FROM blobs WHERE expires_at <= ?")
             .bind(now)
             .fetch_all(self.db())

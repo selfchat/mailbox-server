@@ -16,6 +16,7 @@ use selfchat_proto::api::*;
 use selfchat_proto::auth::{self, AuthError, SignedHeaders};
 use selfchat_proto::envelope::Envelope;
 use selfchat_proto::identity::DeviceCert;
+use selfchat_proto::mailbox::{MailboxStatus, SignedCommand};
 use serde::Deserialize;
 
 use crate::{now_ms, Node, NodeError};
@@ -36,7 +37,9 @@ impl From<NodeError> for ApiError {
             NodeError::NotFound => StatusCode::NOT_FOUND,
             NodeError::NotPaired => StatusCode::FORBIDDEN,
             NodeError::BadCert => StatusCode::UNAUTHORIZED,
-            NodeError::UnknownRecipient => StatusCode::NOT_FOUND,
+            NodeError::UnknownRecipient | NodeError::NotHeld => StatusCode::NOT_FOUND,
+            NodeError::Replayed => StatusCode::CONFLICT,
+            NodeError::Auth(_) => StatusCode::UNAUTHORIZED,
             NodeError::BadPairingCode => StatusCode::FORBIDDEN,
             NodeError::Full => StatusCode::INSUFFICIENT_STORAGE,
             NodeError::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
@@ -68,6 +71,10 @@ pub fn router(node: Node) -> Router {
         .route("/v1/pair", post(pair))
         .route("/v1/mailbox", post(deposit).get(fetch))
         .route("/v1/mailbox/ack", post(ack))
+        .route("/v1/mailbox/status", get(mailbox_status))
+        .route("/v1/inbox/fetch", post(fetch_inbox))
+        .route("/v1/inbox/ack", post(ack_inbox))
+        .route("/v1/owner", post(owner_command))
         .route(
             "/v1/blobs/{hash}",
             put(put_blob).get(get_blob).layer(DefaultBodyLimit::max(blob_limit)),
@@ -105,7 +112,7 @@ async fn well_known(State(node): State<Node>) -> ApiResult<Json<WellKnown>> {
         min_protocol: selfchat_proto::MIN_PROTOCOL_VERSION,
         server_version: VERSION.into(),
         modes: vec![Mode::PersonalNode],
-        features: vec!["mailbox".into(), "blobs".into(), "backup".into()],
+        features: crate::FEATURES.iter().map(|f| f.to_string()).collect(),
         paired: node.is_paired().await?,
     }))
 }
@@ -146,6 +153,29 @@ async fn ack(State(node): State<Node>, method: Method, uri: Uri, headers: Header
     let req: AckRequest =
         serde_json::from_slice(&body).map_err(|_| ApiError(StatusCode::BAD_REQUEST, "Couldn't read that request.".into()))?;
     node.ack(&cert, &req.ids).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn mailbox_status(State(node): State<Node>, method: Method, uri: Uri, headers: HeaderMap) -> ApiResult<Json<MailboxStatus>> {
+    let cert = authenticate(&node, &method, &uri, &headers, &auth::body_digest(b"")).await?;
+    Ok(Json(node.mailbox_status(&cert).await?))
+}
+
+/// Inbox mail is collected with the inbox key, which only the inbox's
+/// devices have; send it over HTTPS only.
+async fn fetch_inbox(State(node): State<Node>, Json(req): Json<InboxFetchRequest>) -> ApiResult<Json<MailboxList>> {
+    let items = node.fetch_inbox(&req.key, &req.device, req.limit.unwrap_or(200)).await?;
+    Ok(Json(MailboxList { items }))
+}
+
+async fn ack_inbox(State(node): State<Node>, Json(req): Json<InboxAckRequest>) -> ApiResult<StatusCode> {
+    node.ack_inbox(&req.key, &req.device, &req.ids).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// The command carries its own signature, so the request needn't be signed.
+async fn owner_command(State(node): State<Node>, Json(cmd): Json<SignedCommand>) -> ApiResult<StatusCode> {
+    node.owner_command(&cmd).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

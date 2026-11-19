@@ -12,6 +12,7 @@ use selfchat_proto::node::{NodeRequest, NodeResponse, ALPN};
 
 struct Client {
     ep: Endpoint,
+    key: DeviceKey,
     cert: DeviceCert,
     node: EndpointAddr,
 }
@@ -32,7 +33,7 @@ impl Client {
             .bind()
             .await
             .unwrap();
-        Self { ep, cert, node }
+        Self { ep, key: DeviceKey::from_bytes(&key.to_bytes()), cert, node }
     }
 
     async fn ask(&self, req: &NodeRequest) -> NodeResponse {
@@ -147,5 +148,58 @@ async fn files_and_backups_in_parts() {
     };
     assert_eq!((decode_bytes(&data).unwrap(), total), (backup.clone(), backup.len() as u64));
     assert!(updated_at.is_some());
+    endpoint.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn holding_mail_for_a_friend() {
+    use selfchat_proto::inbox::InboxKey;
+    use selfchat_proto::mailbox::{InboxRule, OwnerCommand, SignedCommand};
+    use selfchat_proto::node::ErrorCode;
+
+    let dir = tempfile::tempdir().unwrap();
+    let node = Node::open(NodeConfig::new(dir.path())).await.unwrap();
+    let cfg = IrohConfig { relays: false, dht: false, mdns: false, localhost_only: true };
+    let endpoint = NodeEndpoint::start(node.clone(), cfg).await.unwrap();
+    let addr = endpoint.addr();
+    let node_id = selfchat_node::iroh_api::id_string(&endpoint.id());
+    let alice = RecoveryWords::generate();
+    let laptop = Client::new(&alice, addr.clone()).await;
+    let code = node.new_pairing_code().await.unwrap();
+    assert!(matches!(laptop.ask(&NodeRequest::Pair { code, cert: laptop.cert.clone() }).await, NodeResponse::Paired { .. }));
+    let NodeResponse::Info { features, .. } = laptop.ask(&NodeRequest::Info).await else { panic!() };
+    assert!(features.contains(&"inbox".to_string()));
+
+    // Bob accepted Alice's offer; his reply carried his inbox id here.
+    let bob = RecoveryWords::generate();
+    let bob_inbox = InboxKey::derive(&bob.inbox_root(), &node_id);
+    let sender = Client::new(&RecoveryWords::generate(), addr.clone()).await;
+    let deposit = NodeRequest::Deposit { envelope: Envelope::for_inbox(&bob_inbox.id(), b"for bob", now_ms()).unwrap() };
+    let NodeResponse::Error { code, .. } = sender.ask(&deposit).await else { panic!("not held yet") };
+    assert_eq!(code, Some(ErrorCode::NotHeld));
+
+    let hold = OwnerCommand::Hold { rule: InboxRule { inbox: bob_inbox.id(), limit_bytes: None, keep: None } };
+    let command = SignedCommand::sign(&laptop.key, &laptop.cert, &node_id, &hold, now_ms());
+    assert_eq!(laptop.ask(&NodeRequest::Owner { command: command.clone() }).await, NodeResponse::Ok);
+    let NodeResponse::Error { code, .. } = laptop.ask(&NodeRequest::Owner { command }).await else { panic!() };
+    assert_eq!(code, Some(ErrorCode::Replayed));
+    assert_eq!(sender.ask(&deposit).await, NodeResponse::Ok);
+
+    // Bob's phone collects with his inbox key; it isn't an owner of this node.
+    let bob_phone = Client::new(&bob, addr.clone()).await;
+    let NodeResponse::Mail { items } = bob_phone.ask(&NodeRequest::FetchInbox { key: bob_inbox.encode(), limit: 10 }).await else {
+        panic!("expected mail");
+    };
+    assert_eq!(items[0].envelope.payload().unwrap(), b"for bob");
+    let ack = NodeRequest::AckInbox { key: bob_inbox.encode(), ids: vec![items[0].id.clone()] };
+    assert_eq!(bob_phone.ask(&ack).await, NodeResponse::Ok);
+
+    // Only Alice sees what's held.
+    let NodeResponse::MailboxStatus { status } = laptop.ask(&NodeRequest::MailboxStatus { cert: laptop.cert.clone() }).await else {
+        panic!("expected the status");
+    };
+    assert_eq!(status.inboxes.len(), 1);
+    assert_eq!(status.inboxes[0].messages, 0);
+    assert!(matches!(bob_phone.ask(&NodeRequest::MailboxStatus { cert: bob_phone.cert.clone() }).await, NodeResponse::Error { .. }));
     endpoint.shutdown().await;
 }
