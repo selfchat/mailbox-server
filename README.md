@@ -6,7 +6,7 @@ protocol crates the app depends on. The app lives in
 
 ## Status
 
-Phase 1 (POC): personal node mode.
+Phase 1: personal node mode.
 
 | Area | State |
 | --- | --- |
