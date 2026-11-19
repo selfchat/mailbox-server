@@ -59,6 +59,9 @@ pub enum Request {
     /// straight to devices already connected and never stored or relayed.
     /// Expires on its own after a few seconds without a refresh.
     Typing { from: DeviceCert, chat: String, typing: bool },
+    /// "Send me part of a file you sent or received", from `offset`, at most
+    /// [`BLOB_CHUNK`] bytes. Answered with [`Response::Blob`].
+    Blob { from: DeviceCert, id: String, offset: u64 },
 }
 
 impl Request {
@@ -69,7 +72,8 @@ impl Request {
             | Self::KeyPackage { from }
             | Self::Welcome { from, .. }
             | Self::Mls { from, .. }
-            | Self::Typing { from, .. } => from,
+            | Self::Typing { from, .. }
+            | Self::Blob { from, .. } => from,
         }
     }
 }
@@ -83,6 +87,9 @@ pub enum Response {
     Ok,
     /// Refused or failed. `retry` says whether sending again later may work.
     Error { message: String, retry: bool },
+    /// Part of an encrypted file: `data` (base64) from the requested offset,
+    /// and the file's whole size.
+    Blob { data: String, total: u64 },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -102,6 +109,26 @@ pub struct ChatInfo {
     pub kind: ChatKind,
     pub title: Option<String>,
     pub members: Vec<MemberInfo>,
+    /// Groups: who started it. The owner may do everything, and is the only
+    /// one who changes [`Self::grants`]. Older apps leave it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    /// Groups: what members other than the owner may do. Anyone not listed
+    /// may only talk. Apps check every change against this and ignore ones
+    /// the sender wasn't allowed to make.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub grants: Vec<Grant>,
+}
+
+/// What one member of a group may do besides talking.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Grant {
+    pub identity: String,
+    pub add_people: bool,
+    pub remove_people: bool,
+    /// Change the group's name.
+    pub edit_group: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -137,10 +164,45 @@ pub struct Presence {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "camelCase")]
 pub enum AppMessage {
-    /// A text message. `id` is chosen by the sender so every device stores
-    /// the same id.
+    /// A message. `id` is chosen by the sender so every device stores the
+    /// same id. Everything after `sent_at` is optional: apps that don't know
+    /// a field ignore it, and leave it out when they send.
     #[serde(rename_all = "camelCase")]
-    Text { id: String, body: String, sent_at: i64 },
+    Text {
+        id: String,
+        body: String,
+        sent_at: i64,
+        /// The message this one replies to.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reply_to: Option<String>,
+        /// Identities @-mentioned in `body`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        mentions: Vec<String>,
+        /// Files sent with the message. Each is fetched separately with
+        /// [`Request::Blob`].
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachments: Vec<Attachment>,
+        /// Forwarded from another chat.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        forwarded: bool,
+    },
+    /// The author changed the text of one of their messages.
+    #[serde(rename_all = "camelCase")]
+    Edit {
+        id: String,
+        body: String,
+        edited_at: i64,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        mentions: Vec<String>,
+    },
+    /// Adds (`on`) or removes a reaction to a message.
+    React { id: String, emoji: String, on: bool },
+    /// Pins (`on`) or unpins a message for everyone in the chat. In a group
+    /// with an owner, only people who may edit the group can.
+    Pin { id: String, on: bool },
+    /// A preview of the first link in one of the author's messages, sent
+    /// just after the message so sending never waits on fetching it.
+    Embed { id: String, embed: Embed },
     /// "I've read everything up to this time."
     #[serde(rename_all = "camelCase")]
     Read { up_to: i64 },
@@ -156,7 +218,69 @@ pub enum AppMessage {
     },
     /// The chat's title or members changed.
     Chat { info: ChatInfo },
+    /// A kind of message from a newer app. Ignored, so new kinds never
+    /// break older apps.
+    #[serde(other)]
+    Unknown,
 }
+
+/// A file sent with a message. The file is encrypted with `key` and stored
+/// by the sender's devices as `id`; recipients fetch it with
+/// [`Request::Blob`] and check it against `id`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Attachment {
+    /// BLAKE3 of the encrypted file, hex.
+    pub id: String,
+    pub name: String,
+    pub mime: String,
+    /// Size of the file, before encryption.
+    pub size: u64,
+    /// XChaCha20-Poly1305 key, base64.
+    pub key: String,
+    /// For pictures and videos.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+    /// A small preview (a `data:image/...` URL of at most
+    /// [`MAX_THUMB_BYTES`]): a blurred placeholder for a picture, the first
+    /// frame of a video.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thumb: Option<String>,
+}
+
+/// Largest preview in an [`Attachment`].
+pub const MAX_THUMB_BYTES: usize = 24 * 1024;
+
+/// A link preview, made by the sender so readers don't contact the site.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Embed {
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// The site's name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub site: Option<String>,
+    /// A small picture, as a `data:image/...;base64,` URL of at most
+    /// [`MAX_EMBED_IMAGE_BYTES`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+    /// The link is a picture: show `image` large.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_image: bool,
+    /// A video that can play in the chat, e.g. `youtube:dQw4w9WgXcQ`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video: Option<String>,
+}
+
+/// Largest preview picture in an [`Embed`].
+pub const MAX_EMBED_IMAGE_BYTES: usize = 200 * 1024;
+/// Largest piece of a file in one [`Response::Blob`].
+pub const BLOB_CHUNK: usize = 512 * 1024;
 
 /// Largest profile picture, as a data URL. A 256-pixel WebP is far smaller.
 pub const MAX_AVATAR_BYTES: usize = 96 * 1024;
@@ -222,11 +346,17 @@ mod tests {
 
     #[test]
     fn app_messages_are_tagged() {
-        let m = AppMessage::Text { id: "1".into(), body: "hi".into(), sent_at: 5 };
+        let m = AppMessage::Text { id: "1".into(), body: "hi".into(), sent_at: 5, reply_to: None, mentions: vec![], attachments: vec![], forwarded: false };
         let json = serde_json::to_string(&m).unwrap();
         assert_eq!(json, r#"{"t":"text","id":"1","body":"hi","sentAt":5}"#);
         let r: Response = serde_json::from_str(r#"{"type":"ok"}"#).unwrap();
         assert_eq!(r, Response::Ok);
+    }
+
+    #[test]
+    fn pins_are_tagged() {
+        let m = AppMessage::Pin { id: "1".into(), on: true };
+        assert_eq!(serde_json::to_string(&m).unwrap(), r#"{"t":"pin","id":"1","on":true}"#);
     }
 }
 
@@ -236,10 +366,43 @@ mod profile_tests {
 
     #[test]
     fn profile_without_avatar_reads_as_none() {
-        let old = r##"{"t":"profile","name":"Adam","color":"#c8f542"}"##;
+        let old = r##"{"t":"profile","name":"Alice","color":"#c8f542"}"##;
         let m: AppMessage = serde_json::from_str(old).unwrap();
-        assert_eq!(m, AppMessage::Profile { name: "Adam".into(), color: "#c8f542".into(), avatar: None });
+        assert_eq!(m, AppMessage::Profile { name: "Alice".into(), color: "#c8f542".into(), avatar: None });
         let json = serde_json::to_string(&m).unwrap();
         assert!(!json.contains("avatar"));
+    }
+}
+
+#[cfg(test)]
+mod rich_tests {
+    use super::*;
+
+    #[test]
+    fn plain_text_stays_compatible() {
+        let old = r#"{"t":"text","id":"m1","body":"hi","sentAt":5}"#;
+        let m: AppMessage = serde_json::from_str(old).unwrap();
+        let AppMessage::Text { reply_to, mentions, attachments, forwarded, .. } = &m else { panic!() };
+        assert!(reply_to.is_none() && mentions.is_empty() && attachments.is_empty() && !forwarded);
+        assert_eq!(serde_json::to_string(&m).unwrap(), old);
+    }
+
+    #[test]
+    fn unknown_kinds_are_ignored() {
+        let m: AppMessage = serde_json::from_str(r#"{"t":"somethingNew","x":1}"#).unwrap();
+        assert_eq!(m, AppMessage::Unknown);
+    }
+}
+
+#[cfg(test)]
+mod group_tests {
+    use super::*;
+
+    #[test]
+    fn chat_info_without_owner_stays_compatible() {
+        let old = r#"{"id":"c","kind":"group","title":"Pals","members":[]}"#;
+        let info: ChatInfo = serde_json::from_str(old).unwrap();
+        assert!(info.owner.is_none() && info.grants.is_empty());
+        assert_eq!(serde_json::to_string(&info).unwrap(), old);
     }
 }

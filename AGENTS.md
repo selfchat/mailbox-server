@@ -10,11 +10,24 @@ the two differ, this file wins for agents.
   once, put them all on one branch and open one pull request, with one
   commit per change. Don't open a pull request per feature.
 - Name the branch after the request as a whole, in lowercase with hyphens.
+- **Label every pull request when you open it** (`gh pr create --label ...`):
+  - one type: `enhancement` (new or changed behaviour), `bug` (a fix) or
+    `documentation` (docs only);
+  - every area it touches. selfchat/app: `area:core`, `area:ui`,
+    `area:shell`, `area:ci`, `area:web`, `area:mobile`. selfchat/server:
+    `area:proto`, `area:node`, `area:community`, `area:push`, `area:deploy`,
+    `area:ci`;
+  - selfchat/app only: `release:minor` or `release:major` when the change is
+    bigger than a patch release, or `no-release` when users won't notice it.
+  If a label you need doesn't exist, create it (`gh label create`) and say so
+  in the pull request. Keep labels up to date as commits are added.
 - Write each commit message for someone reading `git log` later: what
   changed and why.
 - The pull request description lists every change, how it was tested, and
   what's left out. Close issues with `Closes #12`, one per line.
-- Merge only when CI passes, with a squash merge. Fix failures on the branch.
+- **Don't merge pull requests.** A person merges them by hand (in selfchat/app,
+  merging also publishes a release). Push your commits, make sure CI passes,
+  fix failures on the branch, and say the pull request is ready.
 - Exception: a `selfchat-proto` change needs its own selfchat/server pull
   request first, then a tag. The app's pull request then pins that tag (see
   CONTRIBUTING.md). Never merge a path dependency.
@@ -43,6 +56,9 @@ the two differ, this file wins for agents.
 
 - Plain words in the app, commits, pull requests, issues and release notes.
 - Don't name other products. Describe the behaviour instead.
+- Use generic names (Alice, Bob, Carol, Dave) in placeholders, examples,
+  sample data, tests and docs. Never a real person's name, including the
+  people working on selfchat.
 
 ## Checks before you push
 

@@ -193,18 +193,18 @@ mod tests {
     fn long_links_still_work() {
         let id = RecoveryWords::generate().identity();
         let dev = DeviceKey::generate();
-        let link = encode_long(&id, &dev, "Thando", 42, Some("https://relay.example/"));
+        let link = encode_long(&id, &dev, "Bob", 42, Some("https://relay.example/"));
         let parsed = decode(&link).unwrap();
         assert_eq!(parsed.identity, id.id());
         assert_eq!(parsed.device, Some(dev.public()));
-        assert_eq!(parsed.name.as_deref(), Some("Thando"));
+        assert_eq!(parsed.name.as_deref(), Some("Bob"));
         assert_eq!(parsed.relay.as_deref(), Some("https://relay.example/"));
     }
 
     #[test]
     fn rejects_forged_long_links_and_junk() {
         let id = RecoveryWords::generate().identity();
-        let link = encode_long(&id, &DeviceKey::generate(), "Thando", 42, None);
+        let link = encode_long(&id, &DeviceKey::generate(), "Bob", 42, None);
         let json = B64.decode(&link[SCHEME_PREFIX.len()..]).unwrap();
         let mut wire: Wire = serde_json::from_slice(&json).unwrap();
         wire.name = "Mallory".into();

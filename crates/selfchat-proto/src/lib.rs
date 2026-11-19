@@ -21,6 +21,7 @@ pub mod error;
 pub mod event;
 pub mod friend_link;
 pub mod identity;
+pub mod friend_code;
 pub mod link;
 pub mod node;
 pub mod pairing;
