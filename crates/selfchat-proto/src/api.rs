@@ -101,3 +101,74 @@ pub struct Health {
 pub struct ErrorBody {
     pub message: String,
 }
+
+// From 0.10 -------------------------------------------------------------------
+
+/// One of the owner's devices, as the node sees it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceStatus {
+    pub device: String,
+    pub identity: String,
+    /// Milliseconds since the epoch.
+    pub first_seen: i64,
+    /// Last time it contacted the node.
+    pub last_seen: i64,
+    /// Mail waiting for it.
+    pub waiting: u64,
+}
+
+/// What a node is doing: `selfchat-server status`, `GET /v1/status`, and
+/// the app's Mailbox settings. For an owner's device, only that owner's
+/// devices are listed; every number covers the whole node.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct NodeStatus {
+    pub version: String,
+    /// The node's iroh id, once it has started.
+    pub node_id: Option<String>,
+    pub devices: Vec<DeviceStatus>,
+    /// Messages held that someone hasn't collected yet, and their size.
+    pub mail_waiting: u64,
+    pub mail_bytes: u64,
+    pub files: u64,
+    pub file_bytes: u64,
+    pub backups: u64,
+    pub backup_bytes: u64,
+    /// Everything in the node's data folder, in bytes.
+    pub disk_used: u64,
+    /// Space left on that disk, when the node can tell.
+    pub disk_free: Option<u64>,
+}
+
+/// `POST /v1/inbox/fetch`: mail for the inbox this key collects. Over HTTP
+/// the device names itself; over iroh it's the connecting device.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct InboxFetchRequest {
+    pub key: String,
+    pub device: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+}
+
+/// `POST /v1/inbox/ack`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct InboxAckRequest {
+    pub key: String,
+    pub device: String,
+    pub ids: Vec<String>,
+}
+
+/// `GET /v1/backups`: the owner's kept backups, newest first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct BackupList {
+    pub backups: Vec<BackupInfo>,
+}

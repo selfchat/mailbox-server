@@ -5,7 +5,9 @@
 //! - device-to-device messaging over iroh, with MLS ([`dm`])
 //! - linking a new device to an account with a short code ([`link`])
 //! - identity records published to the Mainline DHT ([`record`])
-//! - envelopes that carry MLS ciphertext to a personal node ([`envelope`])
+//! - envelopes that carry MLS ciphertext to a mailbox ([`envelope`]), by
+//!   opaque inbox ([`inbox`]) and padded to fixed sizes ([`padding`])
+//! - mailboxes: allow-lists, limits, offers and owner commands ([`mailbox`])
 //! - the signed event log spaces are built on ([`event`])
 //! - pairing an app with a personal node ([`pairing`]) and talking to it over iroh ([`node`])
 //! - `/.well-known/selfchat` and the server API types ([`api`])
@@ -21,9 +23,12 @@ pub mod error;
 pub mod event;
 pub mod friend_link;
 pub mod identity;
+pub mod inbox;
 pub mod friend_code;
 pub mod link;
+pub mod mailbox;
 pub mod node;
+pub mod padding;
 pub mod pairing;
 pub mod record;
 

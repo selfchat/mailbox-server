@@ -4,6 +4,11 @@ export type AckRequest = { ids: string[] }
 
 export type BackupInfo = { size: number; updatedAt: number }
 
+/**
+ * `GET /v1/backups`: the owner's kept backups, newest first.
+ */
+export type BackupList = { backups: BackupInfo[] }
+
 export type DepositResponse = { id: string }
 
 /**
@@ -11,17 +16,38 @@ export type DepositResponse = { id: string }
  */
 export type DeviceCert = { identity: string; device: string; created_at: number; signature: string }
 
+/**
+ * One of the owner's devices, as the node sees it.
+ */
+export type DeviceStatus = { device: string; identity: string; 
+/**
+ * Milliseconds since the epoch.
+ */
+firstSeen: number; 
+/**
+ * Last time it contacted the node.
+ */
+lastSeen: number; 
+/**
+ * Mail waiting for it.
+ */
+waiting: number }
+
 export type Envelope = { 
 /**
- * Wire version, currently 1.
+ * Wire version: 1 (by identity) or 2 (by inbox, padded).
  */
 v: number; 
 /**
- * Recipient identity, base64url.
+ * v1: recipient identity, base64url.
  */
-to: string; 
+to?: string | null; 
 /**
- * Opaque ciphertext, standard base64.
+ * v2: the recipient's inbox id on this mailbox.
+ */
+inbox?: string | null; 
+/**
+ * Opaque ciphertext, standard base64. For v2, padded.
  */
 ciphertext: string; 
 /**
@@ -33,6 +59,33 @@ createdAt: number }
  * Every error response has this body. `message` is plain words.
  */
 export type ErrorBody = { message: string }
+
+/**
+ * Why a request failed, in [`NodeResponse::Error`].
+ */
+export type ErrorCode = 
+/**
+ * The inbox or the mailbox is at its limit. Try the next mailbox.
+ */
+"full" | 
+/**
+ * This mailbox doesn't hold mail for that inbox or person. Try the
+ * next mailbox.
+ */
+"notHeld" | 
+/**
+ * Too many requests from you; wait a little.
+ */
+"rateLimited" | 
+/**
+ * Only the owner's devices, or listed devices, may do that.
+ */
+"notAllowed" | 
+/**
+ * The command was signed before the last one this node took from that
+ * device. Sign it again with the current time.
+ */
+"replayed"
 
 export type Event = { 
 /**
@@ -70,7 +123,53 @@ sig: string }
 
 export type Health = { ok: boolean; version: string }
 
+/**
+ * `POST /v1/inbox/ack`.
+ */
+export type InboxAckRequest = { key: string; device: string; ids: string[] }
+
+/**
+ * `POST /v1/inbox/fetch`: mail for the inbox this key collects. Over HTTP
+ * the device names itself; over iroh it's the connecting device.
+ */
+export type InboxFetchRequest = { key: string; device: string; limit?: number | null }
+
+/**
+ * One inbox a mailbox holds mail for: an entry in its allow-list.
+ */
+export type InboxRule = { inbox: string; 
+/**
+ * Unset: [`MailboxLimits::per_inbox_bytes`].
+ */
+limitBytes?: number | null; 
+/**
+ * Unset: [`MailboxLimits::keep`].
+ */
+keep?: Keep | null }
+
+/**
+ * How much is held for one inbox.
+ */
+export type InboxStatus = { rule: InboxRule; messages: number; bytes: number; 
+/**
+ * When the oldest held message arrived, milliseconds since the epoch.
+ */
+oldest: number | null }
+
 export type JsonValue = null | boolean | number | string | JsonValue[] | Partial<{ [key in string]: JsonValue }>
+
+/**
+ * How long a mailbox keeps something nobody has collected.
+ */
+export type Keep = 
+/**
+ * `{"days": 30}`
+ */
+{ days: number } | 
+/**
+ * `"forever"`
+ */
+"forever"
 
 export type MailboxItem = { id: string; envelope: Envelope; 
 /**
@@ -78,9 +177,117 @@ export type MailboxItem = { id: string; envelope: Envelope;
  */
 receivedAt: number }
 
+/**
+ * Mailbox-wide limits. Every limit is optional; unset means unlimited.
+ */
+export type MailboxLimits = { 
+/**
+ * All mail held, for everyone together, in bytes.
+ */
+totalBytes?: number | null; 
+/**
+ * Mail held for one inbox, unless its [`InboxRule`] says otherwise.
+ */
+perInboxBytes?: number | null; 
+/**
+ * How long mail is kept, unless its [`InboxRule`] says otherwise.
+ */
+keep: Keep; whenFull: WhenFull; 
+/**
+ * How long files the owner's devices leave for friends are kept, when
+ * not every recipient device has fetched them yet.
+ */
+fileKeep: Keep; 
+/**
+ * Only these devices (iroh ids) may deposit. Empty: anyone may, which
+ * is the default, since envelopes don't name their sender.
+ */
+onlyFrom: string[] }
+
 export type MailboxList = { items: MailboxItem[] }
 
+/**
+ * Everything an owner sets on a mailbox.
+ */
+export type MailboxSettings = { limits: MailboxLimits; 
+/**
+ * The allow-list.
+ */
+inboxes: InboxRule[]; 
+/**
+ * The owner's other personal nodes (iroh ids), which copy mail and
+ * backups to and from this one.
+ */
+siblings: string[] }
+
+/**
+ * The owner-only view of a mailbox.
+ */
+export type MailboxStatus = { limits: MailboxLimits; inboxes: InboxStatus[]; siblings: string[]; 
+/**
+ * All mail held, in bytes, including mail for the owner by identity.
+ */
+bytes: number }
+
 export type Mode = "personalNode" | "communityServer"
+
+/**
+ * What a node is doing: `selfchat-server status`, `GET /v1/status`, and
+ * the app's Mailbox settings. For an owner's device, only that owner's
+ * devices are listed; every number covers the whole node.
+ */
+export type NodeStatus = { version: string; 
+/**
+ * The node's iroh id, once it has started.
+ */
+nodeId: string | null; devices: DeviceStatus[]; 
+/**
+ * Messages held that someone hasn't collected yet, and their size.
+ */
+mailWaiting: number; mailBytes: number; files: number; fileBytes: number; backups: number; backupBytes: number; 
+/**
+ * Everything in the node's data folder, in bytes.
+ */
+diskUsed: number; 
+/**
+ * Space left on that disk, when the node can tell.
+ */
+diskFree: number | null }
+
+/**
+ * A change only the mailbox's owner may make. Sent as a [`SignedCommand`].
+ */
+export type OwnerCommand = 
+/**
+ * Hold mail for this inbox, or change its limits.
+ */
+{ type: "hold"; rule: InboxRule } | 
+/**
+ * Stop holding mail for this inbox, and delete what's held.
+ */
+{ type: "release"; inbox: string } | 
+/**
+ * Delete the mail held for this inbox, but keep holding new mail.
+ */
+{ type: "clear"; inbox: string } | { type: "setLimits"; limits: MailboxLimits } | 
+/**
+ * The owner's other personal nodes. See [`MailboxSettings::siblings`].
+ */
+{ type: "setSiblings"; nodes: string[] } | 
+/**
+ * Forget one of the owner's devices: it can't collect mail or backups
+ * any more, and mail no longer waits for it.
+ */
+{ type: "unpair"; device: string } | 
+/**
+ * Delete a file once this many devices have downloaded all of it
+ * (instead of after [`MailboxLimits::file_keep`]).
+ */
+{ type: "fileRecipients"; id: string; devices: number } | 
+/**
+ * Delete a file now.
+ */
+{ type: "dropFile"; id: string }
 
 export type PairRequest = { code: string; cert: DeviceCert }
 
@@ -109,6 +316,33 @@ relay?: string | null;
 url?: string | null }
 
 /**
+ * An [`OwnerCommand`] signed by one of the owner's devices.
+ * 
+ * The signature covers, as UTF-8 lines:
+ * 
+ * ```text
+ * selfchat/owner-command/v1
+ * <node: the mailbox's iroh id>
+ * <at: milliseconds since the epoch>
+ * <command: exactly the JSON string in `command`>
+ * ```
+ * 
+ * A mailbox accepts it only if `cert` verifies and names one of its
+ * owner's devices, `node` is its own id, `at` is within
+ * [`MAX_SKEW_MS`] of its clock, and `at` is later than the last command it
+ * took from that device (so it can't be replayed).
+ */
+export type SignedCommand = { cert: DeviceCert; node: string; at: number; 
+/**
+ * The [`OwnerCommand`] as JSON, signed as is.
+ */
+command: string; 
+/**
+ * Ed25519 by the device key, base64url.
+ */
+sig: string }
+
+/**
  * What a server is and speaks. The app's sign-in screen shows this.
  */
 export type WellKnown = { protocol: number; minProtocol: number; serverVersion: string; modes: Mode[]; 
@@ -120,4 +354,19 @@ features: string[];
  * Whether an owner has paired yet.
  */
 paired: boolean }
+
+/**
+ * What a mailbox does with new mail once an inbox or the whole mailbox is
+ * at its limit.
+ */
+export type WhenFull = 
+/**
+ * Refuse it, with [`crate::node::ErrorCode::Full`]. The sender's app
+ * then tries the next mailbox in the recipient's record.
+ */
+"refuse" | 
+/**
+ * Delete the oldest mail in that inbox to make room.
+ */
+"deleteOldest"
 
