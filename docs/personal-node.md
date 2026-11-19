@@ -49,6 +49,12 @@ the installer), the `selfchat-key` volume with Docker, or the
 `SELFCHAT_STORAGE_KEY` variable. Back it up with your data: without it,
 the data can't be read. Logs never name people, inboxes or sizes.
 
+Every change is checked for this automatically: a privacy check in CI runs
+a full session between two nodes and two people over iroh, then confirms
+that no identity, device, inbox, file name or message text can be read
+in either node's data folder, in the logs, or in a capture of the network
+traffic.
+
 ## What it's doing
 
 ```sh

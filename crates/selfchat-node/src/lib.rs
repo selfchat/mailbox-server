@@ -104,6 +104,11 @@ impl NodeError {
     }
 }
 
+/// The log filter servers use unless told otherwise. iroh and the HTTP
+/// layers log only warnings: their info and debug lines name endpoints,
+/// which are people's devices.
+pub const DEFAULT_LOG_FILTER: &str = "info,iroh=warn,iroh_relay=warn,iroh_quinn=warn,iroh_mainline_address_lookup=warn,iroh_mdns_address_lookup=warn,tower_http=warn,sqlx=warn";
+
 /// What this node can do, for `Info` and `/.well-known/selfchat`.
 pub const FEATURES: &[&str] = &["mailbox", "blobs", "backup", "inbox", "status", "backups", "sync"];
 

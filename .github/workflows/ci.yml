@@ -22,6 +22,40 @@ jobs:
           cargo run -p selfchat-proto --features specta --bin export-api-types
           git diff --exit-code packages/server-api
 
+  privacy:
+    name: Privacy check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y tcpdump
+      - name: Build the check
+        run: cargo test -p selfchat-node --features iroh --test privacy_check --no-run --locked
+      # A full session over iroh on localhost: the test itself checks the
+      # data folders and the logs, and writes out what to look for.
+      - name: Run it while capturing loopback traffic
+        run: |
+          sudo tcpdump -i lo -U -w capture.pcap udp &
+          sleep 2
+          PRIVACY_NEEDLES_OUT=needles.txt cargo test -p selfchat-node --features iroh --test privacy_check --locked
+          sleep 1
+          sudo pkill tcpdump || true
+          sleep 1
+      - name: Nothing readable on the wire
+        run: |
+          packets=$(sudo tcpdump -r capture.pcap 2>/dev/null | wc -l)
+          echo "captured $packets packets; looking for $(wc -l < needles.txt) strings"
+          test "$packets" -gt 50
+          found=0
+          while IFS= read -r needle; do
+            if sudo grep -qaF -- "$needle" capture.pcap; then
+              echo "readable on the wire: $needle"
+              found=1
+            fi
+          done < needles.txt
+          exit $found
+
   build:
     name: Linux ${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}

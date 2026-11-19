@@ -46,6 +46,7 @@ tower.workspace = true
 http-body-util = "0.1"
 sqlx.workspace = true
 serde_json.workspace = true
+tracing-subscriber.workspace = true
 
 [[test]]
 name = "iroh_api"
@@ -53,4 +54,8 @@ required-features = ["iroh"]
 
 [[test]]
 name = "sync"
+required-features = ["iroh"]
+
+[[test]]
+name = "privacy_check"
 required-features = ["iroh"]
