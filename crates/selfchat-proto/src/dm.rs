@@ -218,6 +218,13 @@ pub enum AppMessage {
     },
     /// The chat's title or members changed.
     Chat { info: ChatInfo },
+    /// Deletes a message for everyone. The author may delete their own
+    /// messages; in a group with an owner, people who may edit the group
+    /// ([`Grant::edit_group`], and the owner) may delete anyone's. Apps check
+    /// this like [`Self::Pin`] and ignore deletes the sender wasn't allowed
+    /// to make. Apps before 0.10 read it as [`Self::Unknown`], so the
+    /// message stays for them.
+    Delete { id: String },
     /// A kind of message from a newer app. Ignored, so new kinds never
     /// break older apps.
     #[serde(other)]
@@ -391,6 +398,38 @@ mod rich_tests {
     fn unknown_kinds_are_ignored() {
         let m: AppMessage = serde_json::from_str(r#"{"t":"somethingNew","x":1}"#).unwrap();
         assert_eq!(m, AppMessage::Unknown);
+    }
+}
+
+#[cfg(test)]
+mod delete_tests {
+    use super::*;
+
+    /// `AppMessage` as apps before 0.10 had it, cut down to the parts that
+    /// matter here: known kinds and the `Unknown` catch-all.
+    #[derive(Debug, PartialEq, Deserialize)]
+    #[serde(tag = "t", rename_all = "camelCase")]
+    enum OldAppMessage {
+        Pin { id: String, on: bool },
+        #[serde(other)]
+        Unknown,
+    }
+
+    #[test]
+    fn deletes_are_tagged() {
+        let m = AppMessage::Delete { id: "m1".into() };
+        let json = serde_json::to_string(&m).unwrap();
+        assert_eq!(json, r#"{"t":"delete","id":"m1"}"#);
+        assert_eq!(serde_json::from_str::<AppMessage>(&json).unwrap(), m);
+    }
+
+    #[test]
+    fn older_apps_ignore_deletes() {
+        let json = serde_json::to_string(&AppMessage::Delete { id: "m1".into() }).unwrap();
+        assert_eq!(serde_json::from_str::<OldAppMessage>(&json).unwrap(), OldAppMessage::Unknown);
+        // Kinds older apps know still read the same.
+        let pin = serde_json::to_string(&AppMessage::Pin { id: "m1".into(), on: true }).unwrap();
+        assert_eq!(serde_json::from_str::<OldAppMessage>(&pin).unwrap(), OldAppMessage::Pin { id: "m1".into(), on: true });
     }
 }
 
