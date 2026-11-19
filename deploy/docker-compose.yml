@@ -14,6 +14,8 @@ services:
     restart: unless-stopped
     volumes:
       - selfchat-data:/var/lib/selfchat
+      # The storage key, kept apart from the data. Back it up.
+      - selfchat-key:/etc/selfchat
     expose:
       - "7480"
 
@@ -33,4 +35,5 @@ services:
 
 volumes:
   selfchat-data:
+  selfchat-key:
   caddy-data:

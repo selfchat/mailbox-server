@@ -42,7 +42,7 @@ impl From<NodeError> for ApiError {
             NodeError::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             NodeError::Unsupported => StatusCode::NOT_IMPLEMENTED,
             NodeError::HashMismatch | NodeError::Proto(_) | NodeError::BadUpload(_) => StatusCode::BAD_REQUEST,
-            NodeError::Db(_) | NodeError::Migrate(_) | NodeError::Io(_) => {
+            NodeError::Db(_) | NodeError::Migrate(_) | NodeError::Io(_) | NodeError::WrongKey | NodeError::Sealed => {
                 tracing::error!(error = %e, "request failed");
                 return Self(StatusCode::INTERNAL_SERVER_ERROR, "Something went wrong on the personal node.".into());
             }
@@ -181,7 +181,7 @@ async fn put_blob(
 
 async fn get_blob(State(node): State<Node>, Path(hash): Path<String>) -> ApiResult<Response> {
     let (path, size) = node.blob(&hash).await?;
-    file_response(&path, size).await
+    file_response(&node, &path, size).await
 }
 
 async fn put_backup(State(node): State<Node>, method: Method, uri: Uri, headers: HeaderMap, body: Bytes) -> ApiResult<Json<BackupInfo>> {
@@ -192,34 +192,28 @@ async fn put_backup(State(node): State<Node>, method: Method, uri: Uri, headers:
 async fn get_backup(State(node): State<Node>, method: Method, uri: Uri, headers: HeaderMap) -> ApiResult<Response> {
     let cert = authenticate(&node, &method, &uri, &headers, &auth::body_digest(b"")).await?;
     let (path, info) = node.backup(&cert.identity).await?;
-    file_response(&path, info.size).await
+    file_response(&node, &path, info.size).await
 }
 
-async fn file_response(path: &std::path::Path, size: u64) -> ApiResult<Response> {
-    let file = tokio::fs::File::open(path).await.map_err(NodeError::from)?;
-    let stream = tokio_stream(file);
+async fn file_response(node: &Node, path: &std::path::Path, size: u64) -> ApiResult<Response> {
+    let reader = node.reader(path, 0).await?;
     Ok((
         [
             (header::CONTENT_TYPE, "application/octet-stream".to_string()),
             (header::CONTENT_LENGTH, size.to_string()),
         ],
-        Body::from_stream(stream),
+        Body::from_stream(sealed_stream(reader)),
     )
         .into_response())
 }
 
-/// Reads a file in 64 KiB chunks without pulling in tokio-util.
-fn tokio_stream(file: tokio::fs::File) -> impl futures_util::Stream<Item = std::io::Result<Bytes>> {
-    use tokio::io::AsyncReadExt;
-    futures_util::stream::unfold(file, |mut f| async move {
-        let mut buf = vec![0u8; 64 * 1024];
-        match f.read(&mut buf).await {
-            Ok(0) => None,
-            Ok(n) => {
-                buf.truncate(n);
-                Some((Ok(Bytes::from(buf)), f))
-            }
-            Err(e) => Some((Err(e), f)),
+/// Decrypts a stored file in 64 KiB chunks as it's sent.
+fn sealed_stream(reader: crate::files::SealedReader) -> impl futures_util::Stream<Item = std::io::Result<Bytes>> {
+    futures_util::stream::unfold(reader, |mut r| async move {
+        match r.read(64 * 1024).await {
+            Ok(buf) if buf.is_empty() => None,
+            Ok(buf) => Some((Ok(Bytes::from(buf)), r)),
+            Err(e) => Some((Err(std::io::Error::other(e.to_string())), r)),
         }
     })
 }

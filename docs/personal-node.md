@@ -41,6 +41,13 @@ Caddy gets an HTTPS certificate for your domain automatically.
 Everything is encrypted on your devices before it arrives. Your recovery
 words unlock it; the node never has them.
 
+The node also encrypts what it stores with its own **storage key**, so a
+copy of its data folder shows neither your messages nor whose they are.
+The key lives outside the data folder: `/etc/selfchat/storage.key` (made by
+the installer), the `selfchat-key` volume with Docker, or the
+`SELFCHAT_STORAGE_KEY` variable. Back it up with your data: without it,
+the data can't be read. Logs never name people, inboxes or sizes.
+
 ## Settings
 
 Every setting has a default. Flags and environment variables:
@@ -51,3 +58,5 @@ Every setting has a default. Flags and environment variables:
 | `--listen` | `SELFCHAT_LISTEN` | `0.0.0.0:7480` |
 | `--max-file-mb` | `SELFCHAT_MAX_FILE_MB` | `2048` |
 | `--public-url` (pair) | `SELFCHAT_PUBLIC_URL` | `http://localhost:7480` |
+| `--storage-key-file` | `SELFCHAT_STORAGE_KEY_FILE` | `/etc/selfchat/storage.key` |
+| `--storage-key` | `SELFCHAT_STORAGE_KEY` | read from the key file |

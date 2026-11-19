@@ -3,6 +3,7 @@
 //! ```text
 //! selfchat-server run                 start (personal node mode for now)
 //! selfchat-server pair                show a QR code to pair the app
+//! selfchat-server init-key            make the storage key file
 //! selfchat-server migrate --to postgres
 //! ```
 //!
@@ -17,7 +18,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use qrcode::render::unicode::Dense1x2;
 use qrcode::QrCode;
 use selfchat_node::iroh_api::{IrohConfig, NodeEndpoint};
-use selfchat_node::{now_ms, Node, NodeConfig};
+use selfchat_node::{now_ms, Node, NodeConfig, StorageKey};
 use selfchat_proto::pairing::PairingLink;
 use tower_http::trace::TraceLayer;
 
@@ -27,6 +28,16 @@ struct Cli {
     /// Where the server keeps its data.
     #[arg(long, global = true, env = "SELFCHAT_DATA_DIR", default_value = default_data_dir())]
     data_dir: PathBuf,
+
+    /// The key that encrypts what the server stores, base64url. Takes the
+    /// place of the key file.
+    #[arg(long, global = true, env = "SELFCHAT_STORAGE_KEY", hide_env_values = true)]
+    storage_key: Option<String>,
+
+    /// Where the storage key is kept. Keep it outside the data folder, so a
+    /// copy of the data folder alone reveals nothing. Made on first start.
+    #[arg(long, global = true, env = "SELFCHAT_STORAGE_KEY_FILE", default_value = default_key_file())]
+    storage_key_file: PathBuf,
 
     #[command(subcommand)]
     command: Option<Command>,
@@ -38,6 +49,8 @@ enum Command {
     Run(RunArgs),
     /// Make a one-time pairing code and show it as a QR code for the app.
     Pair(PairArgs),
+    /// Make the storage key file if there isn't one yet, and say where it is.
+    InitKey,
     /// Move a community server to another database.
     Migrate {
         #[arg(long, value_enum)]
@@ -83,6 +96,33 @@ enum Database {
     Postgres,
 }
 
+fn default_key_file() -> &'static str {
+    if cfg!(target_os = "linux") {
+        "/etc/selfchat/storage.key"
+    } else {
+        "./selfchat-storage.key"
+    }
+}
+
+/// The storage key, from `--storage-key` or the key file (made if missing).
+fn storage_key(cli: &Cli) -> Result<StorageKey> {
+    if let Some(k) = &cli.storage_key {
+        return StorageKey::decode(k).context("SELFCHAT_STORAGE_KEY isn't a storage key (32 bytes, base64url)");
+    }
+    let path = &cli.storage_key_file;
+    if let (Ok(key_dir), Ok(data)) = (std::fs::canonicalize(path.parent().unwrap_or(path)), std::fs::canonicalize(&cli.data_dir)) {
+        if key_dir.starts_with(&data) {
+            tracing::warn!("the storage key file is inside the data folder, so a copy of the folder can be opened");
+        }
+    }
+    StorageKey::load_or_create(path).with_context(|| {
+        format!(
+            "couldn't read or make the storage key file {}. Run `selfchat-server init-key` as a user who can write there, or set SELFCHAT_STORAGE_KEY",
+            path.display()
+        )
+    })
+}
+
 fn default_data_dir() -> &'static str {
     if cfg!(target_os = "linux") {
         "/var/lib/selfchat"
@@ -99,23 +139,31 @@ async fn main() -> Result<()> {
                 .unwrap_or_else(|_| "info,tower_http=warn,sqlx=warn".into()),
         )
         .init();
-    let cli = Cli::parse();
-    match cli.command.unwrap_or(Command::Run(RunArgs {
+    let mut cli = Cli::parse();
+    let command = cli.command.take().unwrap_or(Command::Run(RunArgs {
         listen: "0.0.0.0:7480".parse().unwrap(),
         mode: RunMode::PersonalNode,
         max_file_mb: 2048,
         no_iroh: false,
-    })) {
-        Command::Run(args) => run(cli.data_dir, args).await,
-        Command::Pair(args) => pair(cli.data_dir, args).await,
+    }));
+    match command {
+        Command::Run(args) => run(&cli, args).await,
+        Command::Pair(args) => pair(&cli, args).await,
+        Command::InitKey => {
+            storage_key(&cli)?;
+            println!("The storage key is in {}. Back it up somewhere safe: without it, this server's data can't be read.", cli.storage_key_file.display());
+            Ok(())
+        }
         Command::Migrate { to: Database::Postgres } => {
             bail!("Moving to PostgreSQL arrives with community servers (phase 2). Personal nodes always use SQLite.")
         }
     }
 }
 
-async fn open_node(data_dir: PathBuf, max_file_mb: Option<u64>) -> Result<Node> {
-    let mut cfg = NodeConfig::new(&data_dir);
+async fn open_node(cli: &Cli, max_file_mb: Option<u64>) -> Result<Node> {
+    let data_dir = &cli.data_dir;
+    let mut cfg = NodeConfig::new(data_dir);
+    cfg.storage_key = Some(storage_key(cli)?);
     if let Some(mb) = max_file_mb {
         cfg.max_blob_bytes = mb * 1024 * 1024;
     }
@@ -124,11 +172,12 @@ async fn open_node(data_dir: PathBuf, max_file_mb: Option<u64>) -> Result<Node> 
         .with_context(|| format!("couldn't open the data folder {}", data_dir.display()))
 }
 
-async fn run(data_dir: PathBuf, args: RunArgs) -> Result<()> {
+async fn run(cli: &Cli, args: RunArgs) -> Result<()> {
+    let data_dir = cli.data_dir.clone();
     if !matches!(args.mode, RunMode::PersonalNode) {
         bail!("Community server mode arrives in phase 2. Run with --mode personal-node for now.");
     }
-    let node = open_node(data_dir.clone(), Some(args.max_file_mb)).await?;
+    let node = open_node(cli, Some(args.max_file_mb)).await?;
 
     // Clear expired mail and files every ten minutes.
     let sweeper = node.clone();
@@ -159,7 +208,10 @@ async fn run(data_dir: PathBuf, args: RunArgs) -> Result<()> {
         )
     };
 
-    let app = selfchat_node::http::router(node).layer(TraceLayer::new_for_http());
+    // Spans name the method only: paths carry file hashes, and logs never
+    // hold anything that could identify what a person stores.
+    let app = selfchat_node::http::router(node)
+        .layer(TraceLayer::new_for_http().make_span_with(|req: &axum::http::Request<_>| tracing::info_span!("request", method = %req.method())));
     let listener = tokio::net::TcpListener::bind(args.listen)
         .await
         .with_context(|| format!("couldn't listen on {}. Is something else using that port?", args.listen))?;
@@ -176,8 +228,8 @@ async fn run(data_dir: PathBuf, args: RunArgs) -> Result<()> {
     Ok(())
 }
 
-async fn pair(data_dir: PathBuf, args: PairArgs) -> Result<()> {
-    let node = open_node(data_dir, None).await?;
+async fn pair(cli: &Cli, args: PairArgs) -> Result<()> {
+    let node = open_node(cli, None).await?;
     let code = node.new_pairing_code().await?;
     // The node's iroh id comes from its key; the running server records its
     // relay so the app's first connection is fast.

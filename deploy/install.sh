@@ -48,6 +48,11 @@ if ! id selfchat >/dev/null 2>&1; then
   $SUDO useradd --system --home /var/lib/selfchat --create-home --shell /usr/sbin/nologin selfchat
 fi
 
+# The storage key encrypts what the server keeps. It lives outside the data
+# folder, so a copy of /var/lib/selfchat alone reveals nothing.
+$SUDO install -d -m 0700 -o selfchat -g selfchat /etc/selfchat
+$SUDO -u selfchat "$PREFIX/selfchat-server" --storage-key-file /etc/selfchat/storage.key init-key
+
 if command -v systemctl >/dev/null 2>&1; then
   $SUDO curl -fsSL "https://raw.githubusercontent.com/$REPO/main/deploy/selfchat.service" -o /etc/systemd/system/selfchat.service
   $SUDO systemctl daemon-reload

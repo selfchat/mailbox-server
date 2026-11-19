@@ -10,13 +10,16 @@ FROM debian:bookworm-slim
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates \
  && rm -rf /var/lib/apt/lists/* \
- && useradd --system --home /var/lib/selfchat --create-home selfchat
+ && useradd --system --home /var/lib/selfchat --create-home selfchat  && install -d -m 0700 -o selfchat -g selfchat /etc/selfchat
 COPY --from=build /src/target/release/selfchat-server /usr/local/bin/selfchat-server
 # From phase 2 the image also carries the web client bundle released by the
 # client repo, at a pinned version, under /usr/share/selfchat/web.
 USER selfchat
 ENV SELFCHAT_DATA_DIR=/var/lib/selfchat
+# The storage key is made in /etc/selfchat on first start: keep it on its
+# own volume (or pass SELFCHAT_STORAGE_KEY), never inside the data volume.
 VOLUME /var/lib/selfchat
+VOLUME /etc/selfchat
 EXPOSE 7480
 ENTRYPOINT ["selfchat-server"]
 CMD ["run"]

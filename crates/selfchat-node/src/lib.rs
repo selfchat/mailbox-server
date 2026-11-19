@@ -2,33 +2,39 @@
 //!
 //! A personal node is an always-on machine that holds one person's
 //! encrypted mail, media and backups. It never holds a key that can open
-//! them. The same code runs inside the desktop app ("Use this PC as my
-//! personal node") and in the `selfchat-server` binary.
+//! them. The same code runs inside the desktop app (the built-in mailbox)
+//! and in the `selfchat-server` binary.
 //!
-//! Built so far (phase 1): pairing by one-time code, the mailbox with
-//! per-device delivery and 30-day expiry, content-addressed blobs for
-//! media, and the owner's latest encrypted backup. Still to come: iroh
-//! transport and the built-in iroh-relay, node-to-node copies between a
-//! person's nodes, and scheduled backups to OpenDAL destinations.
+//! What it stores is sealed again with a storage key kept outside the data
+//! folder ([`vault`]), so a copied disk shows neither messages nor whose
+//! they are.
 
 #[cfg(feature = "http")]
 pub mod http;
 #[cfg(feature = "iroh")]
 pub mod iroh_api;
 
-use std::path::{Path, PathBuf};
+pub mod files;
+mod legacy;
+pub mod vault;
+
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rand::Rng;
 use selfchat_proto::api::{BackupInfo, MailboxItem};
-use selfchat_proto::envelope::Envelope;
+use selfchat_proto::envelope::{Envelope, Recipient};
 use selfchat_proto::identity::DeviceCert;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use sqlx::{Row, SqlitePool};
-use tokio::io::AsyncWriteExt;
+
+use files::{remove_if_exists, SealedReader, SealedWriter};
+pub use vault::StorageKey;
+use vault::Vault;
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+const META_VAULT_CHECK: &str = "vault_check";
 
 #[derive(Debug, thiserror::Error)]
 pub enum NodeError {
@@ -53,6 +59,10 @@ pub enum NodeError {
     BadUpload(u64),
     #[error("This personal node can't do that yet. Update it to the latest version.")]
     Unsupported,
+    #[error("This data folder is encrypted with a different storage key. Use the key it was made with.")]
+    WrongKey,
+    #[error("Stored data couldn't be decrypted.")]
+    Sealed,
     #[error("{0}")]
     Proto(#[from] selfchat_proto::Error),
     #[error("Database error: {0}")]
@@ -68,6 +78,12 @@ pub type Result<T> = std::result::Result<T, NodeError>;
 #[derive(Debug, Clone)]
 pub struct NodeConfig {
     pub data_dir: PathBuf,
+    /// Encrypts what the node stores. Keep it outside the data folder: in
+    /// the OS key store for the built-in mailbox, or a key file or
+    /// environment variable for a server. Without one, data is stored
+    /// unencrypted (beyond the senders' own encryption). Always open a data
+    /// folder with the key it was made with.
+    pub storage_key: Option<StorageKey>,
     /// Mail and blobs are deleted after this long even if not collected.
     pub mail_ttl_ms: i64,
     /// Largest single file, set by the owner. 2 GB by default.
@@ -83,6 +99,7 @@ impl NodeConfig {
     pub fn new(data_dir: impl Into<PathBuf>) -> Self {
         Self {
             data_dir: data_dir.into(),
+            storage_key: None,
             mail_ttl_ms: 30 * DAY_MS,
             max_blob_bytes: 2 * 1024 * 1024 * 1024,
             max_mail_bytes_per_owner: 512 * 1024 * 1024,
@@ -114,6 +131,7 @@ pub struct Node {
 struct Inner {
     db: SqlitePool,
     cfg: NodeConfig,
+    vault: Vault,
 }
 
 fn valid_hash(hash: &str) -> bool {
@@ -128,12 +146,25 @@ impl Node {
             .filename(cfg.data_dir.join("node.db"))
             .create_if_missing(true)
             .journal_mode(SqliteJournalMode::Wal)
-            .foreign_keys(true);
+            .foreign_keys(true)
+            // Deleted rows are overwritten, not left in free pages.
+            .pragma("secure_delete", "ON");
         let db = SqlitePoolOptions::new().max_connections(8).connect_with(opts).await?;
         sqlx::migrate!("../../migrations/sqlite").run(&db).await?;
-        Ok(Self {
-            inner: Arc::new(Inner { db, cfg }),
-        })
+        let vault = Vault::new(cfg.storage_key.as_ref());
+        if vault.unkeyed {
+            tracing::warn!("no storage key set: the node's data folder isn't encrypted at rest");
+        }
+        let node = Self { inner: Arc::new(Inner { db, cfg, vault }) };
+        match node.meta(META_VAULT_CHECK).await? {
+            Some(check) if check != node.vault().check_value() => return Err(NodeError::WrongKey),
+            Some(_) => {}
+            None => {
+                legacy::migrate(&node).await?;
+                node.set_meta(META_VAULT_CHECK, &node.vault().check_value()).await?;
+            }
+        }
+        Ok(node)
     }
 
     pub fn config(&self) -> &NodeConfig {
@@ -142,6 +173,18 @@ impl Node {
 
     fn db(&self) -> &SqlitePool {
         &self.inner.db
+    }
+
+    pub(crate) fn vault(&self) -> &Vault {
+        &self.inner.vault
+    }
+
+    pub(crate) fn owner_tag(&self, identity: &str) -> String {
+        self.vault().tag("owner", identity)
+    }
+
+    pub(crate) fn device_tag(&self, device: &str) -> String {
+        self.vault().tag("device", device)
     }
 
     // Pairing ----------------------------------------------------------------
@@ -185,14 +228,15 @@ impl Node {
         if used.rows_affected() != 1 {
             return Err(NodeError::BadPairingCode);
         }
-        sqlx::query("INSERT OR IGNORE INTO owners (identity, added_at) VALUES (?, ?)")
-            .bind(&cert.identity)
+        sqlx::query("INSERT OR IGNORE INTO owners (tag, identity, added_at) VALUES (?, ?, ?)")
+            .bind(self.owner_tag(&cert.identity))
+            .bind(self.vault().seal_str(&cert.identity))
             .bind(now)
             .execute(&mut *tx)
             .await?;
-        upsert_device(&mut tx, cert, now).await?;
+        self.upsert_device(&mut tx, cert, now).await?;
         tx.commit().await?;
-        tracing::info!(identity = %cert.identity, "paired a device");
+        tracing::info!("paired a device");
         Ok(cert.identity.clone())
     }
 
@@ -200,19 +244,38 @@ impl Node {
         Ok(sqlx::query("SELECT 1 FROM owners LIMIT 1").fetch_optional(self.db()).await?.is_some())
     }
 
+    pub(crate) async fn is_owner(&self, identity: &str) -> Result<bool> {
+        Ok(sqlx::query("SELECT 1 FROM owners WHERE tag = ?")
+            .bind(self.owner_tag(identity))
+            .fetch_optional(self.db())
+            .await?
+            .is_some())
+    }
+
     /// Accepts a verified device certificate if its identity is an owner,
     /// registering devices the owner adds later. Returns the identity.
     pub async fn authorize(&self, cert: &DeviceCert) -> Result<String> {
-        let owner = sqlx::query("SELECT 1 FROM owners WHERE identity = ?")
-            .bind(&cert.identity)
-            .fetch_optional(self.db())
-            .await?;
-        if owner.is_none() {
+        if !self.is_owner(&cert.identity).await? {
             return Err(NodeError::NotPaired);
         }
         let mut conn = self.db().acquire().await?;
-        upsert_device(&mut conn, cert, now_ms()).await?;
+        self.upsert_device(&mut conn, cert, now_ms()).await?;
         Ok(cert.identity.clone())
+    }
+
+    async fn upsert_device(&self, conn: &mut sqlx::SqliteConnection, cert: &DeviceCert, now: i64) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO devices (tag, owner, cert, first_seen, last_seen) VALUES (?, ?, ?, ?, ?)
+             ON CONFLICT(tag) DO UPDATE SET last_seen = excluded.last_seen",
+        )
+        .bind(self.device_tag(&cert.device))
+        .bind(self.owner_tag(&cert.identity))
+        .bind(self.vault().seal_json(cert))
+        .bind(now)
+        .bind(now)
+        .execute(conn)
+        .await?;
+        Ok(())
     }
 
     // Key packages -----------------------------------------------------------
@@ -223,16 +286,14 @@ impl Node {
         if key_packages.len() > selfchat_proto::node::KEY_PACKAGE_STOCK * 2 || key_packages.iter().any(|k| k.len() > 8 * 1024) {
             return Err(NodeError::TooLarge);
         }
+        let device = self.device_tag(&cert.device);
         let mut tx = self.db().begin().await?;
-        sqlx::query("DELETE FROM key_packages WHERE device = ?")
-            .bind(&cert.device)
-            .execute(&mut *tx)
-            .await?;
+        sqlx::query("DELETE FROM key_packages WHERE device = ?").bind(&device).execute(&mut *tx).await?;
         for kp in key_packages {
-            sqlx::query("INSERT INTO key_packages (device, identity, key_package, added_at) VALUES (?, ?, ?, ?)")
-                .bind(&cert.device)
-                .bind(&cert.identity)
-                .bind(kp)
+            sqlx::query("INSERT INTO key_packages (device, owner, key_package, added_at) VALUES (?, ?, ?, ?)")
+                .bind(&device)
+                .bind(self.owner_tag(&cert.identity))
+                .bind(self.vault().seal_str(kp))
                 .bind(now_ms())
                 .execute(&mut *tx)
                 .await?;
@@ -246,9 +307,9 @@ impl Node {
         let mut tx = self.db().begin().await?;
         let rows = sqlx::query(
             "SELECT k.seq, k.key_package FROM key_packages k
-             WHERE k.identity = ? AND k.seq = (SELECT MIN(seq) FROM key_packages WHERE device = k.device)",
+             WHERE k.owner = ? AND k.seq = (SELECT MIN(seq) FROM key_packages WHERE device = k.device)",
         )
-        .bind(identity)
+        .bind(self.owner_tag(identity))
         .fetch_all(&mut *tx)
         .await?;
         let mut out = Vec::new();
@@ -257,7 +318,7 @@ impl Node {
                 .bind(r.get::<i64, _>(0))
                 .execute(&mut *tx)
                 .await?;
-            out.push(r.get(1));
+            out.push(self.vault().open_string(&r.get::<Vec<u8>, _>(1))?);
         }
         tx.commit().await?;
         Ok(out)
@@ -266,7 +327,7 @@ impl Node {
     /// How many key packages a device has left here.
     pub async fn key_package_count(&self, device: &str) -> Result<u32> {
         let n: i64 = sqlx::query("SELECT COUNT(*) FROM key_packages WHERE device = ?")
-            .bind(device)
+            .bind(self.device_tag(device))
             .fetch_one(self.db())
             .await?
             .get(0);
@@ -312,20 +373,19 @@ impl Node {
     /// Stores mail for one of this node's owners. Anyone may deposit; the
     /// envelope does not say who sent it.
     pub async fn deposit(&self, env: &Envelope) -> Result<String> {
-        let to = match env.validate()? {
-            selfchat_proto::envelope::Recipient::Identity(id) => id.encode(),
-            selfchat_proto::envelope::Recipient::Inbox(_) => return Err(NodeError::Unsupported),
+        let slot = match env.validate()? {
+            Recipient::Identity(id) => {
+                let identity = id.encode();
+                if !self.is_owner(&identity).await? {
+                    return Err(NodeError::UnknownRecipient);
+                }
+                self.owner_tag(&identity)
+            }
+            Recipient::Inbox(_) => return Err(NodeError::Unsupported),
         };
-        let owner = sqlx::query("SELECT 1 FROM owners WHERE identity = ?")
-            .bind(&to)
-            .fetch_optional(self.db())
-            .await?;
-        if owner.is_none() {
-            return Err(NodeError::UnknownRecipient);
-        }
         let json = serde_json::to_string(env).expect("envelope serializes");
-        let used: i64 = sqlx::query("SELECT COALESCE(SUM(size), 0) FROM mail WHERE recipient = ?")
-            .bind(&to)
+        let used: i64 = sqlx::query("SELECT COALESCE(SUM(size), 0) FROM mail WHERE slot = ?")
+            .bind(&slot)
             .fetch_one(self.db())
             .await?
             .get(0);
@@ -333,10 +393,10 @@ impl Node {
             return Err(NodeError::Full);
         }
         let id = uuid::Uuid::new_v4().to_string();
-        sqlx::query("INSERT INTO mail (id, recipient, envelope, size, received_at) VALUES (?, ?, ?, ?, ?)")
+        sqlx::query("INSERT INTO mail (id, slot, envelope, size, received_at) VALUES (?, ?, ?, ?, ?)")
             .bind(&id)
-            .bind(&to)
-            .bind(&json)
+            .bind(&slot)
+            .bind(self.vault().seal_str(&json))
             .bind(json.len() as i64)
             .bind(now_ms())
             .execute(self.db())
@@ -346,20 +406,24 @@ impl Node {
 
     /// Mail this device hasn't acknowledged yet, oldest first.
     pub async fn fetch(&self, cert: &DeviceCert, limit: u32) -> Result<Vec<MailboxItem>> {
+        self.fetch_slot(&self.owner_tag(&cert.identity), &self.device_tag(&cert.device), limit).await
+    }
+
+    pub(crate) async fn fetch_slot(&self, slot: &str, device: &str, limit: u32) -> Result<Vec<MailboxItem>> {
         let rows = sqlx::query(
             "SELECT m.id, m.envelope, m.received_at FROM mail m
-             WHERE m.recipient = ?
+             WHERE m.slot = ?
                AND NOT EXISTS (SELECT 1 FROM mail_acks a WHERE a.mail_id = m.id AND a.device = ?)
              ORDER BY m.received_at, m.id LIMIT ?",
         )
-        .bind(&cert.identity)
-        .bind(&cert.device)
+        .bind(slot)
+        .bind(device)
         .bind(limit.clamp(1, 1000))
         .fetch_all(self.db())
         .await?;
         rows.into_iter()
             .map(|r| {
-                let env: String = r.get(1);
+                let env = self.vault().open_string(&r.get::<Vec<u8>, _>(1))?;
                 Ok(MailboxItem {
                     id: r.get(0),
                     envelope: serde_json::from_str(&env).map_err(|_| selfchat_proto::Error::BadEnvelope)?,
@@ -372,24 +436,15 @@ impl Node {
     /// Marks mail as collected by this device. Mail every known device of
     /// the owner has collected is deleted at once.
     pub async fn ack(&self, cert: &DeviceCert, ids: &[String]) -> Result<()> {
+        let slot = self.owner_tag(&cert.identity);
         let mut tx = self.db().begin().await?;
-        for id in ids {
-            sqlx::query(
-                "INSERT OR IGNORE INTO mail_acks (mail_id, device)
-                 SELECT id, ? FROM mail WHERE id = ? AND recipient = ?",
-            )
-            .bind(&cert.device)
-            .bind(id)
-            .bind(&cert.identity)
-            .execute(&mut *tx)
-            .await?;
-        }
+        record_acks(&mut tx, &slot, &self.device_tag(&cert.device), ids).await?;
         sqlx::query(
-            "DELETE FROM mail WHERE recipient = ?1 AND
+            "DELETE FROM mail WHERE slot = ?1 AND
                (SELECT COUNT(*) FROM mail_acks a WHERE a.mail_id = mail.id) >=
-               (SELECT COUNT(*) FROM devices d WHERE d.identity = ?1)",
+               (SELECT COUNT(*) FROM devices d WHERE d.owner = ?1)",
         )
-        .bind(&cert.identity)
+        .bind(&slot)
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
@@ -398,8 +453,10 @@ impl Node {
 
     // Blobs --------------------------------------------------------------------
 
-    fn blob_path(&self, hash: &str) -> PathBuf {
-        self.inner.cfg.data_dir.join("blobs").join(&hash[..2]).join(hash)
+    fn blob_path(&self, tag: &str) -> PathBuf {
+        // Tags are base64url, safe in file names; split by the first two
+        // characters to keep folders small.
+        self.inner.cfg.data_dir.join("blobs").join(&tag[..2]).join(tag)
     }
 
     /// Starts storing a blob that must hash (BLAKE3) to `hash`. Only owners
@@ -408,37 +465,45 @@ impl Node {
         if !valid_hash(hash) {
             return Err(NodeError::NotFound);
         }
-        let path = self.blob_path(hash);
-        tokio::fs::create_dir_all(path.parent().expect("has parent")).await?;
-        let tmp = path.with_extension(format!("part-{}", uuid::Uuid::new_v4()));
+        let tag = self.vault().tag("blob", hash);
+        let final_path = self.blob_path(&tag);
+        let tmp = final_path.with_extension(format!("part-{}", uuid::Uuid::new_v4()));
         Ok(BlobWriter {
             node: self.clone(),
-            owner: owner.to_owned(),
+            owner: self.owner_tag(owner),
             hash: hash.to_owned(),
-            file: tokio::fs::File::create(&tmp).await?,
-            tmp,
-            final_path: path,
+            tag,
+            file: SealedWriter::create(self.vault(), tmp).await?,
+            final_path,
             hasher: blake3::Hasher::new(),
             size: 0,
         })
     }
 
-    /// Path to a stored blob, if present and not expired.
+    /// A stored blob, if present and not expired: its path and size.
     pub async fn blob(&self, hash: &str) -> Result<(PathBuf, u64)> {
         if !valid_hash(hash) {
             return Err(NodeError::NotFound);
         }
-        let row = sqlx::query("SELECT size FROM blobs WHERE hash = ? AND expires_at > ?")
-            .bind(hash)
+        let tag = self.vault().tag("blob", hash);
+        let row = sqlx::query("SELECT size FROM blobs WHERE tag = ? AND (expires_at IS NULL OR expires_at > ?)")
+            .bind(&tag)
             .bind(now_ms())
             .fetch_optional(self.db())
             .await?
             .ok_or(NodeError::NotFound)?;
-        Ok((self.blob_path(hash), row.get::<i64, _>(0) as u64))
+        Ok((self.blob_path(&tag), row.get::<i64, _>(0) as u64))
+    }
+
+    /// Opens a stored file (from [`Self::blob`] or [`Self::backup`]) for
+    /// reading from `offset`.
+    pub async fn reader(&self, path: &std::path::Path, offset: u64) -> Result<SealedReader> {
+        SealedReader::open(self.vault(), path, offset).await
     }
 
     fn upload_path(&self, name: &str) -> PathBuf {
-        self.inner.cfg.data_dir.join("uploads").join(format!("{name}.part"))
+        let tag = self.vault().tag("upload", name);
+        self.inner.cfg.data_dir.join("uploads").join(format!("{tag}.part"))
     }
 
     /// Appends `data` at `offset` to an upload in progress. Returns the path
@@ -492,7 +557,7 @@ impl Node {
     /// Up to `max` bytes of a stored file from `offset`, and its size.
     pub async fn read_blob(&self, hash: &str, offset: u64, max: usize) -> Result<(Vec<u8>, u64)> {
         let (path, size) = self.blob(hash).await?;
-        Ok((read_at(&path, offset, max).await?, size))
+        Ok((files::read_sealed_at(self.vault(), &path, offset, max).await?, size))
     }
 
     /// Stores part of the owner's backup; replaces the old one once complete.
@@ -512,54 +577,67 @@ impl Node {
     /// Up to `max` bytes of the owner's backup from `offset`, with its info.
     pub async fn read_backup(&self, identity: &str, offset: u64, max: usize) -> Result<(Vec<u8>, BackupInfo)> {
         let (path, info) = self.backup(identity).await?;
-        Ok((read_at(&path, offset, max).await?, info))
+        Ok((files::read_sealed_at(self.vault(), &path, offset, max).await?, info))
     }
 
     // Backups ------------------------------------------------------------------
 
-    fn backup_path(&self, identity: &str) -> PathBuf {
-        // Identities are base64url, which is safe in file names.
-        self.inner.cfg.data_dir.join("backups").join(format!("{identity}.backup"))
+    pub(crate) fn backup_path(&self, owner_tag: &str, updated_at: i64) -> PathBuf {
+        let tag = self.vault().tag("backup", &format!("{owner_tag}/{updated_at}"));
+        self.inner.cfg.data_dir.join("backups").join(format!("{tag}.backup"))
     }
 
-    /// Replaces the owner's encrypted backup with `bytes`.
+    /// Stores a new encrypted backup for the owner, keeping only the latest.
     pub async fn put_backup(&self, identity: &str, bytes: &[u8]) -> Result<BackupInfo> {
         if bytes.len() as u64 > self.inner.cfg.max_backup_bytes {
             return Err(NodeError::TooLarge);
         }
-        let path = self.backup_path(identity);
-        let tmp = path.with_extension("partial");
-        tokio::fs::write(&tmp, bytes).await?;
-        tokio::fs::rename(&tmp, &path).await?;
-        let info = BackupInfo {
-            size: bytes.len() as u64,
-            updated_at: now_ms(),
-        };
-        sqlx::query(
-            "INSERT INTO backups (identity, size, updated_at) VALUES (?, ?, ?)
-             ON CONFLICT(identity) DO UPDATE SET size = excluded.size, updated_at = excluded.updated_at",
-        )
-        .bind(identity)
-        .bind(info.size as i64)
-        .bind(info.updated_at)
-        .execute(self.db())
-        .await?;
+        let owner = self.owner_tag(identity);
+        let mut info = BackupInfo { size: bytes.len() as u64, updated_at: now_ms() };
+        // Two backups in the same millisecond: keep them apart.
+        if let Some(last) = self.backups_of(&owner).await?.first() {
+            info.updated_at = info.updated_at.max(last.updated_at + 1);
+        }
+        files::write_sealed(self.vault(), &self.backup_path(&owner, info.updated_at), bytes).await?;
+        sqlx::query("INSERT INTO backups (owner, updated_at, size) VALUES (?, ?, ?)")
+            .bind(&owner)
+            .bind(info.updated_at)
+            .bind(info.size as i64)
+            .execute(self.db())
+            .await?;
+        self.prune_backups(&owner, 1).await?;
         Ok(info)
     }
 
-    pub async fn backup(&self, identity: &str) -> Result<(PathBuf, BackupInfo)> {
-        let row = sqlx::query("SELECT size, updated_at FROM backups WHERE identity = ?")
-            .bind(identity)
-            .fetch_optional(self.db())
+    /// The owner's backups, newest first.
+    pub(crate) async fn backups_of(&self, owner_tag: &str) -> Result<Vec<BackupInfo>> {
+        Ok(sqlx::query("SELECT size, updated_at FROM backups WHERE owner = ? ORDER BY updated_at DESC")
+            .bind(owner_tag)
+            .fetch_all(self.db())
             .await?
-            .ok_or(NodeError::NotFound)?;
-        Ok((
-            self.backup_path(identity),
-            BackupInfo {
-                size: row.get::<i64, _>(0) as u64,
-                updated_at: row.get(1),
-            },
-        ))
+            .into_iter()
+            .map(|r| BackupInfo { size: r.get::<i64, _>(0) as u64, updated_at: r.get(1) })
+            .collect())
+    }
+
+    /// Keeps the newest `keep` backups of an owner, deleting the rest.
+    pub(crate) async fn prune_backups(&self, owner_tag: &str, keep: usize) -> Result<()> {
+        for old in self.backups_of(owner_tag).await?.into_iter().skip(keep) {
+            remove_if_exists(&self.backup_path(owner_tag, old.updated_at)).await?;
+            sqlx::query("DELETE FROM backups WHERE owner = ? AND updated_at = ?")
+                .bind(owner_tag)
+                .bind(old.updated_at)
+                .execute(self.db())
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// The owner's latest backup: its path and info.
+    pub async fn backup(&self, identity: &str) -> Result<(PathBuf, BackupInfo)> {
+        let owner = self.owner_tag(identity);
+        let info = self.backups_of(&owner).await?.into_iter().next().ok_or(NodeError::NotFound)?;
+        Ok((self.backup_path(&owner, info.updated_at), info))
     }
 
     // Housekeeping -----------------------------------------------------------
@@ -571,16 +649,16 @@ impl Node {
             .execute(self.db())
             .await?
             .rows_affected();
-        let expired: Vec<String> = sqlx::query("SELECT hash FROM blobs WHERE expires_at <= ?")
+        let expired: Vec<String> = sqlx::query("SELECT tag FROM blobs WHERE expires_at <= ?")
             .bind(now)
             .fetch_all(self.db())
             .await?
             .into_iter()
             .map(|r| r.get(0))
             .collect();
-        for hash in &expired {
-            remove_if_exists(&self.blob_path(hash)).await?;
-            sqlx::query("DELETE FROM blobs WHERE hash = ?").bind(hash).execute(self.db()).await?;
+        for tag in &expired {
+            remove_if_exists(&self.blob_path(tag)).await?;
+            sqlx::query("DELETE FROM blobs WHERE tag = ?").bind(tag).execute(self.db()).await?;
         }
         sqlx::query("DELETE FROM pairing_codes WHERE expires_at < ?")
             .bind(now - DAY_MS)
@@ -593,27 +671,20 @@ impl Node {
     }
 }
 
-async fn upsert_device(conn: &mut sqlx::SqliteConnection, cert: &DeviceCert, now: i64) -> Result<()> {
-    sqlx::query(
-        "INSERT INTO devices (device, identity, cert, first_seen, last_seen) VALUES (?, ?, ?, ?, ?)
-         ON CONFLICT(device) DO UPDATE SET last_seen = excluded.last_seen",
-    )
-    .bind(&cert.device)
-    .bind(&cert.identity)
-    .bind(serde_json::to_string(cert).expect("cert serializes"))
-    .bind(now)
-    .bind(now)
-    .execute(conn)
-    .await?;
-    Ok(())
-}
-
-async fn remove_if_exists(path: &Path) -> Result<()> {
-    match tokio::fs::remove_file(path).await {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e.into()),
+/// Records that `device` has these mail ids from `slot`.
+pub(crate) async fn record_acks(conn: &mut sqlx::SqliteConnection, slot: &str, device: &str, ids: &[String]) -> Result<()> {
+    for id in ids {
+        sqlx::query(
+            "INSERT OR IGNORE INTO mail_acks (mail_id, device)
+             SELECT id, ? FROM mail WHERE id = ? AND slot = ?",
+        )
+        .bind(device)
+        .bind(id)
+        .bind(slot)
+        .execute(&mut *conn)
+        .await?;
     }
+    Ok(())
 }
 
 /// Streams an upload to disk, checking size and hash before it is kept.
@@ -621,8 +692,8 @@ pub struct BlobWriter {
     node: Node,
     owner: String,
     hash: String,
-    file: tokio::fs::File,
-    tmp: PathBuf,
+    tag: String,
+    file: SealedWriter,
     final_path: PathBuf,
     hasher: blake3::Hasher,
     size: u64,
@@ -635,24 +706,22 @@ impl BlobWriter {
             return Err(NodeError::TooLarge);
         }
         self.hasher.update(chunk);
-        self.file.write_all(chunk).await?;
-        Ok(())
+        self.file.write(chunk).await
     }
 
-    pub async fn finish(mut self) -> Result<u64> {
-        self.file.flush().await?;
-        drop(self.file);
+    pub async fn finish(self) -> Result<u64> {
+        let tmp = self.file.finish().await?;
         if self.hasher.finalize().to_hex().as_str() != self.hash {
-            remove_if_exists(&self.tmp).await?;
+            remove_if_exists(&tmp).await?;
             return Err(NodeError::HashMismatch);
         }
-        tokio::fs::rename(&self.tmp, &self.final_path).await?;
+        tokio::fs::rename(&tmp, &self.final_path).await?;
         let now = now_ms();
         sqlx::query(
-            "INSERT INTO blobs (hash, owner, size, stored_at, expires_at) VALUES (?, ?, ?, ?, ?)
-             ON CONFLICT(hash) DO UPDATE SET expires_at = excluded.expires_at",
+            "INSERT INTO blobs (tag, owner, size, stored_at, expires_at) VALUES (?, ?, ?, ?, ?)
+             ON CONFLICT(tag) DO UPDATE SET expires_at = excluded.expires_at",
         )
-        .bind(&self.hash)
+        .bind(&self.tag)
         .bind(&self.owner)
         .bind(self.size as i64)
         .bind(now)
@@ -664,17 +733,8 @@ impl BlobWriter {
 
     /// Throws away a failed upload.
     pub async fn abort(self) {
-        drop(self.file);
-        let _ = remove_if_exists(&self.tmp).await;
+        if let Ok(tmp) = self.file.finish().await {
+            let _ = remove_if_exists(&tmp).await;
+        }
     }
-}
-
-/// Up to `max` bytes of a file from `offset`.
-async fn read_at(path: &std::path::Path, offset: u64, max: usize) -> Result<Vec<u8>> {
-    use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _};
-    let mut f = tokio::fs::File::open(path).await?;
-    f.seek(std::io::SeekFrom::Start(offset)).await?;
-    let mut buf = Vec::with_capacity(max.min(1 << 20));
-    f.take(max as u64).read_to_end(&mut buf).await?;
-    Ok(buf)
 }
