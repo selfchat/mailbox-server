@@ -332,7 +332,7 @@ async fn main() -> Result<()> {
             Ok(())
         }
         Command::Migrate { to: Database::Postgres } => {
-            bail!("Moving to PostgreSQL arrives with community servers (phase 2). Personal nodes always use SQLite.")
+            bail!("Moving to PostgreSQL arrives with community servers (Phase 5: Spaces). Personal nodes always use SQLite.")
         }
     }
 }
@@ -352,7 +352,7 @@ async fn open_node(cli: &Cli, max_file_mb: Option<u64>) -> Result<Node> {
 async fn run(cli: &Cli, args: RunArgs) -> Result<()> {
     let data_dir = cli.data_dir.clone();
     if !matches!(args.mode, RunMode::PersonalNode) {
-        bail!("Community server mode arrives in phase 2. Run with --mode personal-node for now.");
+        bail!("Community server mode arrives in Phase 5: Spaces. Run with --mode personal-node for now.");
     }
     let node = open_node(cli, Some(args.max_file_mb)).await?;
     let config = load_config(cli)?;
