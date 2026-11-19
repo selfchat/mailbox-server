@@ -78,35 +78,36 @@ jobs:
           name: selfchat-server-${{ matrix.arch }}-linux
           path: out/*
 
-  # The public download (this repository is private): a server-vX.Y.Z
-  # release in selfchat/releases with the binaries, the installer and the
-  # deploy files, and the setup page as its notes. Needs RELEASES_TOKEN: a
-  # token that may create releases in selfchat/releases.
+  # The public download (this repository is private): a server-vX.Y.Z tag
+  # pushed to selfchat/releases, whose "Server release" workflow builds this
+  # version and publishes it there with the binaries, the installer, the
+  # deploy files, and docs/setup.md as its notes. Pushed with a deploy key
+  # that can only write to selfchat/releases (RELEASES_DEPLOY_KEY), the
+  # same way selfchat/app starts its builds there.
   public:
     name: Publish to selfchat/releases
     if: github.event_name == 'push'
     needs: binaries
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          path: out
-          merge-multiple: true
-      - name: Gather the files
-        run: |
-          cp deploy/install.sh deploy/selfchat.service deploy/docker-compose.yml deploy/Caddyfile out/
-          (cd out && sha256sum install.sh > install.sh.sha256)
-          ls -l out
-      - name: Create the release
+      - name: Push the server tag to selfchat/releases
         env:
-          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+          RELEASES_DEPLOY_KEY: ${{ secrets.RELEASES_DEPLOY_KEY }}
         run: |
-          if [ -z "$GH_TOKEN" ]; then
-            echo "::error::RELEASES_TOKEN isn't set, so the server can't be published to selfchat/releases."
-            exit 1
-          fi
-          gh release create "server-$GITHUB_REF_NAME" out/*             --repo selfchat/releases             --title "selfchat-server ${GITHUB_REF_NAME#v}"             --notes-file docs/setup.md
+          set -euo pipefail
+          tag="server-$GITHUB_REF_NAME"
+          mkdir -p ~/.ssh
+          printf '%s\n' "$RELEASES_DEPLOY_KEY" > ~/.ssh/releases
+          chmod 600 ~/.ssh/releases
+          ssh-keyscan github.com >> ~/.ssh/known_hosts 2>/dev/null
+          export GIT_SSH_COMMAND="ssh -i ~/.ssh/releases -o IdentitiesOnly=yes"
+          git clone --depth 1 git@github.com:selfchat/releases.git releases
+          cd releases
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$tag" -m "selfchat-server ${GITHUB_REF_NAME#v}"
+          git push origin "$tag"
+          echo "Publishing $tag: https://github.com/selfchat/releases/actions"
 
   # Multi-arch image from the same binaries: ghcr.io/selfchat/server.
   docker:
