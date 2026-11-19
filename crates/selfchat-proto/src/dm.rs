@@ -63,6 +63,16 @@ pub enum Request {
     /// "Send me part of a file you sent or received", from `offset`, at most
     /// [`BLOB_CHUNK`] bytes. Answered with [`Response::Blob`].
     Blob { from: DeviceCert, id: String, offset: u64 },
+    /// A note between a person's own devices (closing a chat, clearing or
+    /// deleting messages for yourself). `sealed` is encrypted with a key only
+    /// that person's devices have, derived from their recovery words by the
+    /// app. The receiver checks `from` is certified by its own identity and
+    /// ignores it otherwise. Older apps answer with an error.
+    ///
+    /// Like [`Self::Mls`], it may be deposited on the person's own mailboxes
+    /// for their devices that are offline: mailboxes never read what an
+    /// envelope carries.
+    Own { from: DeviceCert, sealed: String },
 }
 
 impl Request {
@@ -74,7 +84,8 @@ impl Request {
             | Self::Welcome { from, .. }
             | Self::Mls { from, .. }
             | Self::Typing { from, .. }
-            | Self::Blob { from, .. } => from,
+            | Self::Blob { from, .. }
+            | Self::Own { from, .. } => from,
         }
     }
 }
@@ -407,6 +418,37 @@ mod rich_tests {
     fn unknown_kinds_are_ignored() {
         let m: AppMessage = serde_json::from_str(r#"{"t":"somethingNew","x":1}"#).unwrap();
         assert_eq!(m, AppMessage::Unknown);
+    }
+}
+
+#[cfg(test)]
+mod own_tests {
+    use super::*;
+    use crate::identity::{DeviceKey, RecoveryWords};
+
+    #[test]
+    fn own_notes_are_tagged_and_round_trip() {
+        let cert = RecoveryWords::generate().identity().certify(&DeviceKey::generate(), 1);
+        let req = Request::Own { from: cert.clone(), sealed: encode_bytes(b"sealed") };
+        let json = serde_json::to_string(&req).unwrap();
+        assert!(json.starts_with(r#"{"type":"own","from":"#), "{json}");
+        assert!(json.ends_with(r#","sealed":"c2VhbGVk"}"#), "{json}");
+        let back: Request = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, req);
+        assert_eq!(back.from(), &cert);
+    }
+
+    #[test]
+    fn own_notes_fit_in_an_inbox_envelope() {
+        // Mailboxes store what they're given without reading it, so a
+        // sealed note deposits exactly like an MLS message.
+        let cert = RecoveryWords::generate().identity().certify(&DeviceKey::generate(), 1);
+        let req = Request::Own { from: cert, sealed: encode_bytes(&[9; 300]) };
+        let bytes = serde_json::to_vec(&req).unwrap();
+        let inbox = crate::inbox::InboxKey::derive(&[1; 32], "node").id();
+        let env = crate::envelope::Envelope::for_inbox(&inbox, &bytes, 5).unwrap();
+        env.validate().unwrap();
+        assert_eq!(serde_json::from_slice::<Request>(&env.payload().unwrap()).unwrap(), req);
     }
 }
 
