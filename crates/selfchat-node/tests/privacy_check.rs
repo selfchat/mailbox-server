@@ -176,7 +176,8 @@ async fn only_ciphertext_on_disk_in_logs_and_on_the_wire() {
         "PRIVACY-MARKER".into(),
     ];
     if let Ok(path) = std::env::var("PRIVACY_NEEDLES_OUT") {
-        std::fs::write(path, needles.join("\n")).unwrap();
+        // One per line, each ending in a newline, so shell loops read the last.
+        std::fs::write(path, needles.join("\n") + "\n").unwrap();
     }
 
     // On disk: in neither node's data folder, in file names or contents.
