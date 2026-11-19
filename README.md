@@ -6,8 +6,8 @@ protocol crates the app depends on. The app lives in
 
 ## Status
 
-Personal node mode. Phase 1: Encrypted DMs is done; personal node work now
-continues in Phase 3: Everyday messaging.
+Personal node mode. Phase 1: Encrypted DMs and the server side of Phase 3:
+Everyday messaging are done (v0.11.0); calls come next, in Phase 4.
 
 | Area | State |
 | --- | --- |
@@ -22,8 +22,10 @@ continues in Phase 3: Everyday messaging.
 | The node over iroh (`selfchat-proto::node`): reachable by its key with no domain or open port; pairing links carry its iroh id | Done (v0.3.0) |
 | Key package stock per device, so friends can start a chat while you're offline | Done (v0.3.0) |
 | Built-in iroh-relay | Phase 4: Calls |
-| Copies between a person's personal nodes, replace a lost node | Phase 3: Everyday messaging |
-| Scheduled backups to OpenDAL destinations (S3, SFTP, WebDAV…) | Phase 3: Everyday messaging |
+| Opaque inboxes, padding, and holding mail for friends (allow-list, limits, keep-for) | Done (v0.11.0) |
+| Encrypted storage, nothing identifying in logs, abuse limits, `status` and `unpair` | Done (v0.11.0) |
+| Copies between a person's personal nodes, replace a lost node | Done (v0.11.0) |
+| Scheduled backups to OpenDAL destinations (S3, SFTP, WebDAV…) | Done (v0.11.0) |
 | Community servers | Phase 5: Spaces |
 | Push relay | Phase 6: Mobile |
 | Mirrors | Resilience |

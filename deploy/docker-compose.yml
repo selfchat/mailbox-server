@@ -3,7 +3,7 @@
 #   SELFCHAT_DOMAIN=node.example.com docker compose up -d
 #   docker compose exec selfchat selfchat-server pair --public-url https://node.example.com
 #
-# Community servers (phase 2) add LiveKit for voice rooms here.
+# Community servers (Phase 5: Spaces) add LiveKit for voice rooms here.
 
 services:
   selfchat:
