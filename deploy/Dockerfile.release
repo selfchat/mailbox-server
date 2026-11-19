@@ -1,0 +1,29 @@
+# The published image (ghcr.io/selfchat/server), built by the release
+# workflow from the static binaries it just made, for x86-64 and ARM64.
+# To build from source instead, use deploy/Dockerfile.
+
+FROM debian:bookworm-slim
+ARG TARGETARCH
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates \
+ && rm -rf /var/lib/apt/lists/* \
+ && useradd --system --home /var/lib/selfchat --create-home selfchat \
+ && install -d -m 0700 -o selfchat -g selfchat /etc/selfchat /var/lib/selfchat-backups
+COPY bin/ /tmp/bin/
+RUN case "$TARGETARCH" in \
+      amd64) arch=x86_64 ;; \
+      arm64) arch=aarch64 ;; \
+      *) echo "unsupported: $TARGETARCH" >&2; exit 1 ;; \
+    esac \
+ && install -m 0755 "/tmp/bin/selfchat-server-$arch-linux" /usr/local/bin/selfchat-server \
+ && rm -rf /tmp/bin
+USER selfchat
+ENV SELFCHAT_DATA_DIR=/var/lib/selfchat
+# Data, the storage and backup keys, and scheduled backups each have their
+# own volume, so the keys never sit inside the data.
+VOLUME /var/lib/selfchat
+VOLUME /etc/selfchat
+VOLUME /var/lib/selfchat-backups
+EXPOSE 7480
+ENTRYPOINT ["selfchat-server"]
+CMD ["run"]
