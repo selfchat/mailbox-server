@@ -38,12 +38,14 @@ jobs:
         run: |
           sudo tcpdump -i lo -U -w capture.pcap udp &
           sleep 2
-          PRIVACY_NEEDLES_OUT=needles.txt cargo test -p selfchat-node --features iroh --test privacy_check --locked
+          # Tests run in the crate folder, so give the file an absolute path.
+          PRIVACY_NEEDLES_OUT="$PWD/needles.txt" cargo test -p selfchat-node --features iroh --test privacy_check --locked
           sleep 1
           sudo pkill tcpdump || true
           sleep 1
       - name: Nothing readable on the wire
         run: |
+          test -s needles.txt
           packets=$(sudo tcpdump -r capture.pcap 2>/dev/null | wc -l)
           echo "captured $packets packets; looking for $(wc -l < needles.txt) strings"
           test "$packets" -gt 50
