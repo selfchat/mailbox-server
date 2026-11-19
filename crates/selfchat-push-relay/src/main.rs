@@ -1,4 +1,4 @@
-//! The push relay: the only server the publisher runs (phase 3).
+//! The push relay: the only server the publisher runs (Phase 6: Mobile).
 //!
 //! Apple and Google only deliver notifications sent with the publisher's
 //! credentials. The relay sees device tokens and empty wake-up pings, never
@@ -6,7 +6,7 @@
 //! a phone; the phone then fetches its mail from its personal nodes.
 //!
 //! The endpoints exist so apps and nodes can be built against them; sending
-//! through APNs (including call pushes for CallKit) and FCM comes in phase 3.
+//! through APNs (including call pushes for CallKit) and FCM comes in Phase 6: Mobile.
 
 use axum::http::StatusCode;
 use axum::routing::{get, post};

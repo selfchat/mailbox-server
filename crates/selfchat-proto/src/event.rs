@@ -3,7 +3,7 @@
 //! one before it. Any server can store and serve a copy, but none can forge
 //! or change an event without it showing.
 //!
-//! Phase 2 uses this from the first space, so mirrors (phase 5) need no
+//! Spaces (Phase 5) use this from the first space, so mirrors (Resilience) need no
 //! migration.
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
