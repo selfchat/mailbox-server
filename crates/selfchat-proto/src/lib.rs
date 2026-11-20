@@ -31,6 +31,7 @@ pub mod node;
 pub mod padding;
 pub mod pairing;
 pub mod record;
+pub mod setup;
 
 pub use error::{Error, Result};
 

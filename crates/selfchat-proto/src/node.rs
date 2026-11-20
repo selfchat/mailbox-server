@@ -37,7 +37,10 @@
 //!
 //! [`NodeResponse::Info`] lists `features`, so apps know what an older node
 //! can't do: `"inbox"` (v2 deposits, inbox fetch, owner commands),
-//! `"status"`, `"backups"` (several kept), `"sync"`.
+//! `"status"`, `"backups"` (several kept), `"sync"`; from 0.12 `"name"`
+//! ([`crate::mailbox::OwnerCommand::SetName`], and `name` and `startedAt`
+//! in [`crate::api::NodeStatus`]) and `"setup"` (started with a
+//! [`crate::setup::SetupToken`]).
 
 use serde::{Deserialize, Serialize};
 
