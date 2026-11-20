@@ -41,7 +41,7 @@ crates/
   selfchat-push-relay/  Content-free push relay for Apple and Google (Phase 6: Mobile)
 migrations/sqlite|postgres
 packages/server-api/    TypeScript API types, published as @selfchat/server-api
-deploy/                 Dockerfile, docker-compose.yml with Caddy, install.sh, systemd unit
+deploy/                 Dockerfile, docker-compose.yml, install.sh, systemd unit
 docs/                   Self-hosting guides, pulled into the docs site
 ```
 

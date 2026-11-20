@@ -1,4 +1,0 @@
-{$SELFCHAT_DOMAIN} {
-	encode zstd gzip
-	reverse_proxy selfchat:7480
-}

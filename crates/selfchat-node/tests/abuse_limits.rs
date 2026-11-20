@@ -30,7 +30,7 @@ async fn deposits_are_rate_limited_per_sender() {
             .method(Method::POST)
             .uri("/v1/mailbox")
             .header("content-type", "application/json")
-            // As served by selfchat-server behind Caddy on the same machine.
+            // As served by selfchat-server behind a proxy on the same machine.
             .extension(axum::extract::ConnectInfo(std::net::SocketAddr::from(([127, 0, 0, 1], 40000))))
             .header("x-forwarded-for", from)
             .body(Body::from(serde_json::to_vec(&env).unwrap()))
