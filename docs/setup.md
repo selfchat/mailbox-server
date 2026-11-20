@@ -44,7 +44,7 @@ inside the data.
 Then pair it from the container's terminal, or with:
 
 ```sh
-docker exec -it selfchat-personal-node selfchat-server pair
+docker exec -it selfchat-mailbox selfchat-server pair
 ```
 
 ## VPS

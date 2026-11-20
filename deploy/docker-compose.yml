@@ -1,4 +1,4 @@
-# selfchat personal node. No ports, domain or web server needed.
+# selfchat mailbox server. No ports, domain or web server needed.
 #
 #   docker compose up -d
 #   docker compose exec selfchat selfchat-server pair
@@ -6,7 +6,7 @@
 services:
   selfchat:
     image: ghcr.io/selfchat/server:latest
-    container_name: selfchat-personal-node
+    container_name: selfchat-mailbox
     restart: unless-stopped
     volumes:
       - selfchat-data:/var/lib/selfchat
