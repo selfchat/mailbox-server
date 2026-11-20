@@ -140,7 +140,14 @@ pub enum OwnerCommand {
     FileRecipients { id: String, devices: u32 },
     /// Delete a file now.
     DropFile { id: String },
+    /// From 0.12: a name for this mailbox, shown on all the owner's
+    /// devices, such as "Home server". At most [`MAX_NAME_CHARS`]; `None`
+    /// clears it. Kept by this node only, not copied to siblings.
+    SetName { name: Option<String> },
 }
+
+/// Longest [`OwnerCommand::SetName`], in characters.
+pub const MAX_NAME_CHARS: usize = 64;
 
 /// An [`OwnerCommand`] signed by one of the owner's devices.
 ///
@@ -305,5 +312,13 @@ mod tests {
         assert_eq!(serde_json::from_str::<MailboxLimits>("{}").unwrap(), limits);
         assert_eq!(Keep::Days(1).as_ms(), Some(86_400_000));
         assert_eq!(Keep::Forever.as_ms(), None);
+    }
+
+    #[test]
+    fn set_name_is_tagged() {
+        let cmd = OwnerCommand::SetName { name: Some("Home server".into()) };
+        assert_eq!(serde_json::to_string(&cmd).unwrap(), r#"{"type":"setName","name":"Home server"}"#);
+        let clear: OwnerCommand = serde_json::from_str(r#"{"type":"setName","name":null}"#).unwrap();
+        assert_eq!(clear, OwnerCommand::SetName { name: None });
     }
 }
