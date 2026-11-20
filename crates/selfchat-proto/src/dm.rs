@@ -218,7 +218,8 @@ pub enum AppMessage {
     /// "I've read everything up to this time."
     #[serde(rename_all = "camelCase")]
     Read { up_to: i64 },
-    /// The sender's current name, colour and picture.
+    /// The sender's current name, colour, picture, "About me" and custom
+    /// status.
     Profile {
         name: String,
         color: String,
@@ -227,6 +228,15 @@ pub enum AppMessage {
         /// don't send pictures, which leaves the current one as it is.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         avatar: Option<String>,
+        /// From 0.14: "About me", at most [`MAX_ABOUT_CHARS`]; `""` clears
+        /// it. Left out by older apps, which leaves the current one as it is.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        about: Option<String>,
+        /// From 0.14: the custom status. One with empty text and no emoji
+        /// clears it. Left out by older apps, which leaves the current one
+        /// as it is.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        status: Option<CustomStatus>,
     },
     /// The chat's title or members changed.
     Chat { info: ChatInfo },
@@ -312,6 +322,28 @@ pub const BLOB_CHUNK: usize = 512 * 1024;
 /// Largest profile picture, as a data URL. A 256-pixel WebP is far smaller.
 pub const MAX_AVATAR_BYTES: usize = 96 * 1024;
 
+/// Longest "About me" in [`AppMessage::Profile`], in characters.
+pub const MAX_ABOUT_CHARS: usize = 190;
+
+/// Longest custom status text, in characters.
+pub const MAX_STATUS_CHARS: usize = 80;
+
+/// A custom status: a short line, with an optional emoji, shown with the
+/// sender's name until it ends or they change it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct CustomStatus {
+    /// At most [`MAX_STATUS_CHARS`].
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub emoji: Option<String>,
+    /// When it ends, in milliseconds since the epoch; `None` keeps it until
+    /// it's changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<i64>,
+}
+
 pub fn encode_bytes(bytes: &[u8]) -> String {
     B64.encode(bytes)
 }
@@ -395,9 +427,67 @@ mod profile_tests {
     fn profile_without_avatar_reads_as_none() {
         let old = r##"{"t":"profile","name":"Alice","color":"#c8f542"}"##;
         let m: AppMessage = serde_json::from_str(old).unwrap();
-        assert_eq!(m, AppMessage::Profile { name: "Alice".into(), color: "#c8f542".into(), avatar: None });
+        assert_eq!(
+            m,
+            AppMessage::Profile { name: "Alice".into(), color: "#c8f542".into(), avatar: None, about: None, status: None }
+        );
         let json = serde_json::to_string(&m).unwrap();
         assert!(!json.contains("avatar"));
+    }
+
+    #[test]
+    fn profile_from_0_13_has_no_about_or_status() {
+        let old = r##"{"t":"profile","name":"Alice","color":"#c8f542","avatar":""}"##;
+        let m: AppMessage = serde_json::from_str(old).unwrap();
+        let AppMessage::Profile { about, status, .. } = &m else { panic!("expected a profile") };
+        assert_eq!((about, status), (&None, &None));
+        let json = serde_json::to_string(&m).unwrap();
+        assert!(!json.contains("about") && !json.contains("status"), "{json}");
+    }
+
+    #[test]
+    fn about_me_and_custom_status_round_trip() {
+        let m = AppMessage::Profile {
+            name: "Bob".into(),
+            color: "#42c8f5".into(),
+            avatar: None,
+            about: Some("Plays the cello.".into()),
+            status: Some(CustomStatus { text: "On holiday".into(), emoji: Some("🌴".into()), until: Some(1_700_000_000_000) }),
+        };
+        let json = serde_json::to_string(&m).unwrap();
+        assert!(json.contains(r#""status":{"text":"On holiday","emoji":"🌴","until":1700000000000}"#), "{json}");
+        assert_eq!(serde_json::from_str::<AppMessage>(&json).unwrap(), m);
+        // Clearing: an empty About me and an empty status still go on the wire.
+        let clear = AppMessage::Profile {
+            name: "Bob".into(),
+            color: "#42c8f5".into(),
+            avatar: None,
+            about: Some(String::new()),
+            status: Some(CustomStatus { text: String::new(), emoji: None, until: None }),
+        };
+        let json = serde_json::to_string(&clear).unwrap();
+        assert!(json.contains(r#""about":"","status":{"text":""}"#), "{json}");
+    }
+
+    #[test]
+    fn a_0_13_app_ignores_about_and_status() {
+        #[derive(Deserialize, Debug, PartialEq)]
+        #[serde(tag = "t", rename_all = "camelCase")]
+        enum OldAppMessage {
+            Profile { name: String, color: String, avatar: Option<String> },
+        }
+        let m = AppMessage::Profile {
+            name: "Carol".into(),
+            color: "#f542c8".into(),
+            avatar: None,
+            about: Some("Hi".into()),
+            status: Some(CustomStatus { text: "Busy".into(), emoji: None, until: None }),
+        };
+        let json = serde_json::to_string(&m).unwrap();
+        assert_eq!(
+            serde_json::from_str::<OldAppMessage>(&json).unwrap(),
+            OldAppMessage::Profile { name: "Carol".into(), color: "#f542c8".into(), avatar: None }
+        );
     }
 }
 
