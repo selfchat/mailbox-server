@@ -59,3 +59,7 @@ required-features = ["iroh"]
 [[test]]
 name = "privacy_check"
 required-features = ["iroh"]
+
+[[test]]
+name = "setup"
+required-features = ["iroh"]

@@ -17,6 +17,7 @@ pub mod iroh_api;
 pub mod files;
 mod legacy;
 pub mod limits;
+pub mod setup;
 pub mod mailbox;
 mod status;
 pub mod sync;
@@ -61,6 +62,8 @@ pub enum NodeError {
     /// A part arrived out of order; the node has this many bytes.
     #[error("Send the upload from byte {0}.")]
     BadUpload(u64),
+    #[error("A mailbox name can be at most 64 characters.")]
+    BadName,
     #[error("This personal node can't do that yet. Update it to the latest version.")]
     Unsupported,
     #[error("Too many requests. Wait a minute and try again.")]
@@ -110,7 +113,7 @@ impl NodeError {
 pub const DEFAULT_LOG_FILTER: &str = "info,iroh=warn,iroh_relay=warn,iroh_quinn=warn,iroh_mainline_address_lookup=warn,iroh_mdns_address_lookup=warn,tower_http=warn,sqlx=warn";
 
 /// What this node can do, for `Info` and `/.well-known/selfchat`.
-pub const FEATURES: &[&str] = &["mailbox", "blobs", "backup", "inbox", "status", "backups", "sync"];
+pub const FEATURES: &[&str] = &["mailbox", "blobs", "backup", "inbox", "status", "backups", "sync", "name", "setup"];
 
 #[derive(Debug, Clone)]
 pub struct NodeConfig {
@@ -176,6 +179,8 @@ struct Inner {
     cfg: NodeConfig,
     vault: Vault,
     limiter: limits::Limiter,
+    /// When this node was opened, in milliseconds since the epoch.
+    started_at: i64,
 }
 
 fn valid_hash(hash: &str) -> bool {
@@ -200,7 +205,7 @@ impl Node {
             tracing::warn!("no storage key set: the node's data folder isn't encrypted at rest");
         }
         let limiter = limits::Limiter::new(cfg.rate_limits);
-        let node = Self { inner: Arc::new(Inner { db, cfg, vault, limiter }) };
+        let node = Self { inner: Arc::new(Inner { db, cfg, vault, limiter, started_at: now_ms() }) };
         match node.meta(META_VAULT_CHECK).await? {
             Some(check) if check != node.vault().check_value() => return Err(NodeError::WrongKey),
             Some(_) => {}
@@ -297,6 +302,11 @@ impl Node {
         tx.commit().await?;
         tracing::info!("paired a device");
         Ok(cert.identity.clone())
+    }
+
+    /// When this node was opened, in milliseconds since the epoch.
+    pub fn started_at(&self) -> i64 {
+        self.inner.started_at
     }
 
     pub async fn is_paired(&self) -> Result<bool> {

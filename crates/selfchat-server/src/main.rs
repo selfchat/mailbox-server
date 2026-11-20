@@ -27,6 +27,7 @@ use qrcode::QrCode;
 use selfchat_node::iroh_api::{IrohConfig, NodeEndpoint};
 use selfchat_node::{now_ms, Node, NodeConfig, StorageKey};
 use selfchat_proto::pairing::PairingLink;
+use selfchat_proto::setup::SetupToken;
 use tower_http::trace::TraceLayer;
 
 #[derive(Parser)]
@@ -127,6 +128,12 @@ struct RunArgs {
     /// Serve only the HTTP API, not iroh.
     #[arg(long, env = "SELFCHAT_NO_IROH")]
     no_iroh: bool,
+
+    /// A setup token from the app (Settings › Mailbox › Add a server
+    /// that's always on). The node connects to that device and pairs with
+    /// it, with no `pair` step.
+    #[arg(long, env = "SELFCHAT_SETUP", hide_env_values = true)]
+    setup: Option<String>,
 }
 
 #[derive(clap::Args)]
@@ -210,6 +217,9 @@ fn ago(ms: i64) -> String {
 async fn status(node: &Node) -> Result<()> {
     let s = node.status_local().await?;
     println!("selfchat-server {}", s.version);
+    if let Some(name) = &s.name {
+        println!("Name: {name}");
+    }
     if let Some(id) = &s.node_id {
         println!("Node id: {id}");
     }
@@ -291,6 +301,7 @@ async fn main() -> Result<()> {
         mode: RunMode::PersonalNode,
         max_file_mb: 2048,
         no_iroh: false,
+        setup: None,
     }));
     match command {
         Command::Run(args) => run(&cli, args).await,
@@ -386,20 +397,39 @@ async fn run(cli: &Cli, args: RunArgs) -> Result<()> {
         }
     });
 
-    if !node.is_paired().await? {
-        tracing::info!("Not paired yet. Run `selfchat-server pair` and scan the QR code in the app.");
-    }
+    let setup = match args.setup.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(s) => Some(SetupToken::decode(s).context(
+            "SELFCHAT_SETUP isn't a setup token. Copy the whole command again from the app",
+        )?),
+        None => None,
+    };
 
     // Reachable over iroh by the node's key: no domain or open port needed.
     let iroh = if args.no_iroh {
         None
     } else {
-        Some(
-            NodeEndpoint::start(node.clone(), IrohConfig::default())
-                .await
-                .context("couldn't start the iroh endpoint")?,
-        )
+        let mut iroh = NodeEndpoint::start(node.clone(), IrohConfig::default())
+            .await
+            .context("couldn't start the iroh endpoint")?;
+        if let Some(token) = setup {
+            iroh.start_setup(token).await?;
+        } else if !node.is_paired().await? {
+            // So a node in Docker can be paired from its logs, without
+            // `docker exec`. Wait briefly for the relay, so pairing is fast.
+            for _ in 0..20 {
+                if node.meta(selfchat_node::iroh_api::META_RELAY).await?.is_some() {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            }
+            tracing::info!("Not paired yet. Pair it with the link below, or make a new one with `selfchat-server pair`.");
+            print_pairing(&node, None).await?;
+        }
+        Some(iroh)
     };
+    if iroh.is_none() && !node.is_paired().await? {
+        tracing::info!("Not paired yet. Run `selfchat-server pair` and scan the QR code in the app.");
+    }
 
     // Spans name the method only: paths carry file hashes, and logs never
     // hold anything that could identify what a person stores.
@@ -423,6 +453,16 @@ async fn run(cli: &Cli, args: RunArgs) -> Result<()> {
 
 async fn pair(cli: &Cli, args: PairArgs) -> Result<()> {
     let node = open_node(cli, None).await?;
+    let relay = print_pairing(&node, args.public_url).await?;
+    if relay.is_none() {
+        println!("Tip: start the server first (`selfchat-server run`) so the link includes its relay and pairing is instant.");
+    }
+    Ok(())
+}
+
+/// Makes a pairing code and prints its QR code and link. Returns the relay
+/// the link names, if the node knew one.
+async fn print_pairing(node: &Node, public_url: Option<String>) -> Result<Option<String>> {
     let code = node.new_pairing_code().await?;
     // The node's iroh id comes from its key; the running server records its
     // relay so the app's first connection is fast.
@@ -434,7 +474,7 @@ async fn pair(cli: &Cli, args: PairArgs) -> Result<()> {
         code: code.clone(),
         node: Some(node_id),
         relay: relay.clone(),
-        url: args.public_url.clone(),
+        url: public_url,
     }
     .encode();
     let qr = QrCode::new(link.as_bytes())?
@@ -447,8 +487,5 @@ async fn pair(cli: &Cli, args: PairArgs) -> Result<()> {
     println!("{qr}");
     println!("Or paste this link:\n  {link}\n");
     println!("Pairing code {code} works once, for the next 15 minutes.");
-    if relay.is_none() {
-        println!("Tip: start the server first (`selfchat-server run`) so the link includes its relay and pairing is instant.");
-    }
-    Ok(())
+    Ok(relay)
 }
