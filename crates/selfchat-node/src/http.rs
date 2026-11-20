@@ -47,7 +47,7 @@ impl From<NodeError> for ApiError {
             NodeError::Full => StatusCode::INSUFFICIENT_STORAGE,
             NodeError::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             NodeError::Unsupported => StatusCode::NOT_IMPLEMENTED,
-            NodeError::HashMismatch | NodeError::Proto(_) | NodeError::BadUpload(_) => StatusCode::BAD_REQUEST,
+            NodeError::HashMismatch | NodeError::BadName | NodeError::Proto(_) | NodeError::BadUpload(_) => StatusCode::BAD_REQUEST,
             NodeError::Db(_) | NodeError::Migrate(_) | NodeError::Io(_) | NodeError::WrongKey | NodeError::Sealed => {
                 tracing::error!(error = %e, "request failed");
                 return Self(StatusCode::INTERNAL_SERVER_ERROR, "Something went wrong on the personal node.".into());

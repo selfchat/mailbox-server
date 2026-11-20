@@ -65,8 +65,8 @@ impl Node {
             backup_bytes,
             disk_used,
             disk_free: disk_free(&self.config().data_dir),
-            name: None,
-            started_at: None,
+            name: self.name().await?,
+            started_at: Some(self.started_at()),
         })
     }
 
