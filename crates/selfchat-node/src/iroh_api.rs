@@ -15,9 +15,11 @@ use iroh_mdns_address_lookup::MdnsAddressLookup;
 use selfchat_proto::dm::{decode_frame_body, encode_frame, frame_len, MAX_FRAME};
 use selfchat_proto::identity::{DeviceCert, IdentityId};
 use selfchat_proto::node::{self, NodeRequest, NodeResponse};
+use selfchat_proto::setup::{self, SetupHello, SetupReply, SetupToken};
 use tokio::task::JoinHandle;
 
 use crate::limits::Action;
+use crate::setup::SetupState;
 use crate::{Node, NodeError};
 
 /// The relay the node uses, kept in node_meta for the `pair` command.
@@ -114,10 +116,29 @@ impl NodeEndpoint {
         self.endpoint.addr()
     }
 
+    /// The node's iroh endpoint, for adding address lookups.
+    pub fn endpoint(&self) -> &Endpoint {
+        &self.endpoint
+    }
+
     /// Pulls everything new from one sibling now. Returns how many changes
     /// arrived. The node does this every minute on its own.
     pub async fn sync_with(&self, sibling: EndpointAddr) -> Result<usize, NodeError> {
         sync_with(&self.endpoint, &self.node, sibling).await
+    }
+
+    /// Starts pairing with the device that made `token`: keeps its code as
+    /// a pairing code, then connects to the device and says hello until it
+    /// pairs, refuses, or the token expires. Does nothing once the code
+    /// was used.
+    pub async fn start_setup(&mut self, token: SetupToken) -> Result<(), NodeError> {
+        self.node.add_setup_code(&token).await?;
+        if self.node.setup_state(&token).await? != SetupState::Waiting {
+            return Ok(());
+        }
+        let (ep, node) = (self.endpoint.clone(), self.node.clone());
+        self.tasks.push(tokio::spawn(run_setup(ep, node, token)));
+        Ok(())
     }
 
     pub async fn shutdown(self) {
@@ -138,6 +159,61 @@ async fn accept_loop(endpoint: Endpoint, node: Arc<Node>) {
             }
         });
     }
+}
+
+/// How long a node waits between tries to reach the device setting it up.
+const SETUP_RETRY: Duration = Duration::from_secs(30);
+
+async fn run_setup(endpoint: Endpoint, node: Arc<Node>, token: SetupToken) {
+    let Some(id) = IdentityId::decode(&token.device).and_then(|i| EndpointId::from_bytes(&i.0).ok()) else { return };
+    let mut addr = EndpointAddr::from(id);
+    if let Some(url) = token.relay.as_deref().and_then(|u| u.parse().ok()) {
+        addr = addr.with_relay_url(url);
+    }
+    tracing::info!("setting up: connecting to the device that made the setup token");
+    // When the device said yes; it should pair within seconds. If it
+    // doesn't (it quit, say), say hello again after a while.
+    let mut said_hello: Option<tokio::time::Instant> = None;
+    loop {
+        match node.setup_state(&token).await {
+            Ok(SetupState::Waiting) => {}
+            Ok(SetupState::Used) => {
+                tracing::info!("setup finished: paired with the app");
+                return;
+            }
+            Ok(SetupState::Expired) => {
+                tracing::warn!("the setup token expired before the app paired. Make a new one in the app, or run `selfchat-server pair`");
+                return;
+            }
+            Err(e) => tracing::warn!(error = %e, "couldn't check the setup token"),
+        }
+        if said_hello.is_some_and(|at| at.elapsed() > Duration::from_secs(120)) {
+            said_hello = None;
+        }
+        if said_hello.is_none() {
+            match say_hello(&endpoint, addr.clone(), &token).await {
+                Ok(SetupReply::Ok) => said_hello = Some(tokio::time::Instant::now()),
+                Ok(SetupReply::Refused) => {
+                    tracing::warn!("the app refused this setup token: it was cancelled or already used. Make a new one in the app");
+                    return;
+                }
+                Err(e) => tracing::info!(error = %e, "couldn't reach the app yet; trying again in 30 seconds. Is it open?"),
+            }
+        }
+        tokio::time::sleep(if said_hello.is_some() { Duration::from_secs(2) } else { SETUP_RETRY }).await;
+    }
+}
+
+async fn say_hello(endpoint: &Endpoint, to: EndpointAddr, token: &SetupToken) -> Result<SetupReply, NodeError> {
+    let io = |e: &dyn std::fmt::Display| NodeError::Io(std::io::Error::other(e.to_string()));
+    let node = id_string(&endpoint.id());
+    let hello = SetupHello { proof: token.proof(&node), node, relay: endpoint.addr().relay_urls().next().map(|u| u.to_string()) };
+    let conn = endpoint.connect(to, setup::ALPN).await.map_err(|e| io(&e))?;
+    let (mut send, mut recv) = conn.open_bi().await.map_err(|e| io(&e))?;
+    send.write_all(&encode_frame(&hello)?).await.map_err(|e| io(&e))?;
+    send.finish().map_err(|e| io(&e))?;
+    let body = read_frame(&mut recv).await.ok_or_else(|| io(&"no answer"))?;
+    Ok(decode_frame_body(&body)?)
 }
 
 async fn read_frame(recv: &mut RecvStream) -> Option<Vec<u8>> {
