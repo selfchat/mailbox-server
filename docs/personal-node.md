@@ -31,11 +31,11 @@ The image is `ghcr.io/selfchat/server`, for x86-64 and ARM64.
 
 ```sh
 cd deploy
-SELFCHAT_DOMAIN=node.example.com docker compose up -d
-docker compose exec selfchat selfchat-server pair --public-url https://node.example.com
+docker compose up -d
+docker compose exec selfchat selfchat-server pair
 ```
 
-Caddy gets an HTTPS certificate for your domain automatically.
+No web server or domain is needed: the app reaches the node over iroh.
 
 ## What it keeps
 
@@ -168,8 +168,7 @@ whichever node has them, or from your devices.
 Anyone may leave mail for you (envelopes don't say who sent them), so the
 node limits how fast each sender can: 120 messages a minute per address or
 device, with short bursts allowed. Asking for chat keys and trying pairing
-codes are limited too. Senders over the limit are told to wait. With
-Docker, the node trusts the address Caddy passes on.
+codes are limited too. Senders over the limit are told to wait.
 
 To go further, your app can limit deposits to your friends' devices only.
 Mail from anything else, and every deposit over HTTP, is then refused.

@@ -29,7 +29,7 @@ The build takes a while.
 ## 2. Run it
 
 ```sh
-docker run -d --name selfchat --restart unless-stopped \
+docker run -d --name selfchat-mailbox --restart unless-stopped \
   -v selfchat-data:/var/lib/selfchat \
   -v selfchat-key:/etc/selfchat \
   -v selfchat-backups:/var/lib/selfchat-backups \
@@ -48,7 +48,7 @@ app doesn't need it.
 ## 3. Pair it with the app
 
 ```sh
-docker exec -it selfchat selfchat-server pair
+docker exec -it selfchat-mailbox selfchat-server pair
 ```
 
 It shows a QR code and a `selfchat://pair/…` link that works once, for 15
@@ -58,7 +58,7 @@ in use**.
 
 ## 4. See it working
 
-- **What it holds:** `docker exec selfchat selfchat-server status` shows
+- **What it holds:** `docker exec selfchat-mailbox selfchat-server status` shows
   paired devices, mail waiting, files, backups and disk space.
 - **Offline delivery:** quit selfchat on one device, send it a message from
   another, then start it again. The message arrives from the node.
@@ -68,9 +68,9 @@ in use**.
 - **Holding mail for friends:** in Alice's app, turn on **Settings ›
   Mailbox › Hold messages for my friends**. Bob sees the offer on his
   Friends page. Once he accepts, his messages wait on Alice's node while
-  his devices are off. `docker exec selfchat selfchat-server mailbox show`
+  his devices are off. `docker exec selfchat-mailbox selfchat-server mailbox show`
   lists who the node holds mail for, by inbox: the node never learns names.
-- **Logs:** `docker logs -f selfchat`. They never name people, devices or
+- **Logs:** `docker logs -f selfchat-mailbox`. They never name people, devices or
   files.
 
 ## 5. Clean up
@@ -79,7 +79,7 @@ Remove the node in the app (**Settings › Mailbox › Mailboxes in use ›
 Remove**), then:
 
 ```sh
-docker rm -f selfchat
+docker rm -f selfchat-mailbox
 docker volume rm selfchat-data selfchat-key selfchat-backups
 ```
 

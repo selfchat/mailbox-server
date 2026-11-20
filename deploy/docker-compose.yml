@@ -1,42 +1,19 @@
-# selfchat personal node with automatic HTTPS.
+# selfchat mailbox server. No ports, domain or web server needed.
 #
-#   SELFCHAT_DOMAIN=node.example.com docker compose up -d
-#   docker compose exec selfchat selfchat-server pair --public-url https://node.example.com
-#
-# Community servers (Phase 5: Spaces) add LiveKit for voice rooms here.
+#   docker compose up -d
+#   docker compose exec selfchat selfchat-server pair
 
 services:
   selfchat:
-    # The published image, for x86-64 and ARM64. To build from a checkout
-    # of the source instead, add:  build: { context: .., dockerfile: deploy/Dockerfile }
     image: ghcr.io/selfchat/server:latest
-    container_name: selfchat
+    container_name: selfchat-mailbox
     restart: unless-stopped
     volumes:
       - selfchat-data:/var/lib/selfchat
-      # The storage key, kept apart from the data. Back it up.
-      - selfchat-key:/etc/selfchat
-      # Daily encrypted backups. Better: send them elsewhere (see docs).
+      - selfchat-key:/etc/selfchat # storage and backup keys: back these up
       - selfchat-backups:/var/lib/selfchat-backups
-    expose:
-      - "7480"
-
-  caddy:
-    image: caddy:2
-    restart: unless-stopped
-    ports:
-      - "80:80"
-      - "443:443"
-    environment:
-      SELFCHAT_DOMAIN: ${SELFCHAT_DOMAIN:?Set SELFCHAT_DOMAIN to this server's domain name}
-    volumes:
-      - ./Caddyfile:/etc/caddy/Caddyfile:ro
-      - caddy-data:/data
-    depends_on:
-      - selfchat
 
 volumes:
   selfchat-data:
   selfchat-key:
   selfchat-backups:
-  caddy-data:
