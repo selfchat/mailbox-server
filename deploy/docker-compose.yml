@@ -6,7 +6,7 @@
 services:
   selfchat:
     image: ghcr.io/selfchat/server:latest
-    container_name: selfchat
+    container_name: selfchat-personal-node
     restart: unless-stopped
     volumes:
       - selfchat-data:/var/lib/selfchat
