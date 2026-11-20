@@ -63,7 +63,7 @@ in use**.
 - **Offline delivery:** quit selfchat on one device, send it a message from
   another, then start it again. The message arrives from the node.
 - **A second person:** start another copy of the app with its own account
-  (`SELFCHAT_PROFILE=bob pnpm dev` in selfchat/app). Pair Bob with the node
+  (`SELFCHAT_PROFILE=bob pnpm dev` in selfchat/client). Pair Bob with the node
   too, or let Alice hold his mail (below).
 - **Holding mail for friends:** in Alice's app, turn on **Settings ›
   Mailbox › Hold messages for my friends**. Bob sees the offer on his

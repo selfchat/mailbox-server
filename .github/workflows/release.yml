@@ -47,97 +47,37 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
 
-  # Static Linux binaries: musl, so they run on any distro, a Raspberry Pi
-  # or a NAS, whatever its C library.
-  binaries:
-    name: Linux ${{ matrix.arch }} binary
-    if: github.event_name == 'push'
-    runs-on: ${{ matrix.runner }}
-    strategy:
-      matrix:
-        include:
-          - arch: x86_64
-            runner: ubuntu-latest
-          - arch: aarch64
-            runner: ubuntu-24.04-arm
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-        with:
-          toolchain: stable
-          targets: ${{ matrix.arch }}-unknown-linux-musl
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          # Tags reuse main's cache; their own would never be used again.
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: sudo apt-get update && sudo apt-get install -y musl-tools
-      - run: cargo build --release -p selfchat-server --locked --target ${{ matrix.arch }}-unknown-linux-musl
-      - name: Name and checksum it
-        run: |
-          mkdir out
-          cp target/${{ matrix.arch }}-unknown-linux-musl/release/selfchat-server out/selfchat-server-${{ matrix.arch }}-linux
-          cd out && sha256sum selfchat-server-${{ matrix.arch }}-linux > selfchat-server-${{ matrix.arch }}-linux.sha256
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: selfchat-server-${{ matrix.arch }}-linux
-          path: out/*
-
   # The public download (this repository is private): a server-vX.Y.Z tag
-  # pushed to selfchat/releases, whose "Server release" workflow builds this
-  # version and publishes it there with the binaries, the installer, the
-  # deploy files, and docs/setup.md as its notes. Pushed with a deploy key
-  # that can only write to selfchat/releases (RELEASES_DEPLOY_KEY), the
-  # same way selfchat/app starts its builds there.
+  # pushed to selfchat/server-releases, whose release workflow builds this
+  # version on its free runners and publishes the Linux binaries, the
+  # installer, the deploy files (docs/setup.md as its notes) and the Docker
+  # image ghcr.io/selfchat/server. Pushed with a deploy key that can only
+  # write to selfchat/server-releases (SERVER_RELEASES_DEPLOY_KEY), kept in
+  # the job's temp folder.
+  #
+  # By hand, when this job can't run: push the same tag to
+  # selfchat/server-releases, or run its "Server release" workflow with it.
   public:
-    name: Publish to selfchat/releases
+    name: Publish to selfchat/server-releases
     if: github.event_name == 'push'
-    needs: binaries
     runs-on: ubuntu-latest
     steps:
-      - name: Push the server tag to selfchat/releases
+      - name: Push the server tag to selfchat/server-releases
         env:
-          RELEASES_DEPLOY_KEY: ${{ secrets.RELEASES_DEPLOY_KEY }}
+          DEPLOY_KEY: ${{ secrets.SERVER_RELEASES_DEPLOY_KEY }}
         run: |
           set -euo pipefail
           tag="server-$GITHUB_REF_NAME"
-          mkdir -p ~/.ssh
-          printf '%s\n' "$RELEASES_DEPLOY_KEY" > ~/.ssh/releases
-          chmod 600 ~/.ssh/releases
-          ssh-keyscan github.com >> ~/.ssh/known_hosts 2>/dev/null
-          export GIT_SSH_COMMAND="ssh -i ~/.ssh/releases -o IdentitiesOnly=yes"
-          git clone --depth 1 git@github.com:selfchat/releases.git releases
-          cd releases
+          key="$RUNNER_TEMP/server-releases-key"
+          printf '%s\n' "$DEPLOY_KEY" > "$key"
+          chmod 600 "$key"
+          ssh-keyscan github.com > "$RUNNER_TEMP/known_hosts" 2>/dev/null
+          export GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o UserKnownHostsFile=$RUNNER_TEMP/known_hosts"
+          git clone --depth 1 git@github.com:selfchat/server-releases.git "$RUNNER_TEMP/server-releases"
+          cd "$RUNNER_TEMP/server-releases"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git tag -a "$tag" -m "selfchat-server ${GITHUB_REF_NAME#v}"
           git push origin "$tag"
-          echo "Publishing $tag: https://github.com/selfchat/releases/actions"
-
-  # Multi-arch image from the same binaries: ghcr.io/selfchat/server.
-  docker:
-    name: Docker image
-    if: github.event_name == 'push'
-    needs: binaries
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          path: deploy/bin
-          merge-multiple: true
-      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
-      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
-      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
-        with:
-          context: deploy
-          file: deploy/Dockerfile.release
-          platforms: linux/amd64,linux/arm64
-          push: true
-          tags: |
-            ghcr.io/selfchat/server:${{ github.ref_name }}
-            ghcr.io/selfchat/server:latest
+          rm -f "$key"
+          echo "Publishing $tag: https://github.com/selfchat/server-releases/actions"
