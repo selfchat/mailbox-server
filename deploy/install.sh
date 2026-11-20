@@ -1,7 +1,7 @@
 #!/bin/sh
 # selfchat-server installer: the one command the app shows.
 #
-#   curl -fsSL https://github.com/selfchat/releases/releases/download/server-vX.Y.Z/install.sh | sh
+#   curl -fsSL https://github.com/selfchat/server-releases/releases/latest/download/install.sh | sh
 #
 # Detects the CPU, installs the binary and a systemd service, makes the
 # storage and backup keys, starts it and prints a pairing QR code. Run
@@ -10,7 +10,7 @@
 # command) the server pairs with the app by itself, with no QR code.
 set -eu
 
-REPO="selfchat/releases"
+REPO="selfchat/server-releases"
 PREFIX="/usr/local/bin"
 
 say() { printf '%s\n' "$*"; }
@@ -31,12 +31,11 @@ if [ "$(id -u)" -ne 0 ]; then
   SUDO="sudo"
 fi
 
-# The releases repository also holds the app's releases, so look for the
-# newest server-v* release rather than "latest".
 if [ -n "${SELFCHAT_VERSION:-}" ]; then
   TAG="server-v${SELFCHAT_VERSION#v}"
 else
-  TAG="$(curl -fsSL "https://api.github.com/repos/$REPO/releases?per_page=100" \
+  # This repository holds only server releases, so "latest" is the newest.
+  TAG="$(curl -fsSL "https://api.github.com/repos/$REPO/releases/latest" \
     | grep -o '"tag_name": *"server-v[^"]*"' | head -n 1 | sed 's/.*"\(server-v[^"]*\)"/\1/')"
   [ -n "$TAG" ] || fail "Couldn't find a selfchat-server release. Check your internet connection."
 fi
