@@ -56,6 +56,16 @@ For anything touching iroh (endpoints, relays, address lookup, QUIC streams, ALP
 - Keep secrets out of the repositories, logs and pull requests. Signing keys
   and deploy keys live in GitHub secrets.
 
+## Naming
+
+Every idea in selfchat has one word, the same in both repositories and
+everywhere in them: app screens, docs, code, command output, logs,
+issues, pull requests and release notes. **Read
+[`.claude/skills/naming/SKILL.md`](.claude/skills/naming/SKILL.md) before
+naming or describing anything**, and use its words. For example, the app
+and the server both say *mailbox server*, never *personal node*. A new
+idea gets its word there first, in both repositories.
+
 ## Writing
 
 - Plain words in the app, commits, pull requests, issues and release notes.
