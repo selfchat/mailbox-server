@@ -50,15 +50,15 @@ docker exec -it selfchat selfchat-server pair
 ## VPS
 
 Any small Linux VPS works (1 CPU, 512 MB of memory is plenty). Either run
-the same installer as for a Raspberry Pi, or use Docker with automatic
-HTTPS for your own domain:
+the same installer as for a Raspberry Pi, or use Docker:
 
 ```sh
 curl -fsSLO https://github.com/selfchat/releases/releases/download/server-v0.11.0/docker-compose.yml
-curl -fsSLO https://github.com/selfchat/releases/releases/download/server-v0.11.0/Caddyfile
-SELFCHAT_DOMAIN=node.example.com docker compose up -d
-docker compose exec selfchat selfchat-server pair --public-url https://node.example.com
+docker compose up -d
+docker compose exec selfchat selfchat-server pair
 ```
+
+It needs no domain name, web server or open ports, the same as at home.
 
 ## Afterwards
 

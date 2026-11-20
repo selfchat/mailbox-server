@@ -66,7 +66,7 @@ impl From<AuthError> for ApiError {
 type ApiResult<T> = Result<T, ApiError>;
 
 /// Who sent a request, for the abuse limits: the client's IP address. Behind
-/// a proxy on the same machine (Caddy in the Docker setup), the address it
+/// a proxy on the same machine (a reverse proxy), the address it
 /// passes in `X-Forwarded-For`. Serve the router with
 /// `into_make_service_with_connect_info::<SocketAddr>()`; without it every
 /// request counts as one sender.
