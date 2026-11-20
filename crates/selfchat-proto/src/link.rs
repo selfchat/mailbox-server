@@ -1,6 +1,6 @@
 //! Linking a new device to an account.
 //!
-//! The new device shows a short code (e.g. `7KQ2-M9XD`, 40 bits). It
+//! The new device shows a device code (e.g. `7KQ2-M9XD`, 40 bits). It
 //! publishes its iroh address to the Mainline DHT under a key derived from
 //! the code, so only someone with the code can find it. On an existing
 //! device you type the code; it finds the new device, proves it knows the
@@ -17,7 +17,7 @@
 //!    [`LinkResponse::KeyPackages`], one per chat, so the existing device
 //!    can add it to every chat.
 
-use rand::{rngs::OsRng, RngCore};
+pub use crate::code::{new_code, normalize};
 use serde::{Deserialize, Serialize};
 
 use crate::identity::DeviceCert;
@@ -27,31 +27,6 @@ pub const ALPN: &[u8] = b"selfchat/link/1";
 pub const RECORD_NAME: &str = "_selfchat_link";
 /// How long a link code works.
 pub const CODE_TTL_SECS: u32 = 10 * 60;
-
-/// No 0/O or 1/I, so codes read aloud or typed don't get mixed up.
-const ALPHABET: &[u8] = b"23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
-
-/// A fresh code, shown as `XXXX-XXXX`.
-pub fn new_code() -> String {
-    let mut bytes = [0u8; 8];
-    OsRng.fill_bytes(&mut bytes);
-    let chars: String = bytes.iter().map(|b| ALPHABET[(*b as usize) % ALPHABET.len()] as char).collect();
-    format!("{}-{}", &chars[..4], &chars[4..])
-}
-
-/// Accepts what someone typed: any case, with or without the dash or
-/// spaces. Returns the canonical `XXXX-XXXX`, or None if it can't be a code.
-pub fn normalize(input: &str) -> Option<String> {
-    let chars: String = input
-        .chars()
-        .filter(|c| !c.is_whitespace() && *c != '-')
-        .map(|c| c.to_ascii_uppercase())
-        .collect();
-    if chars.len() != 8 || !chars.bytes().all(|b| ALPHABET.contains(&b)) {
-        return None;
-    }
-    Some(format!("{}-{}", &chars[..4], &chars[4..]))
-}
 
 /// Secret key for the DHT record, derived from the code.
 pub fn rendezvous_secret(code: &str) -> [u8; 32] {
