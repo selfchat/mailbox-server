@@ -141,6 +141,13 @@ pub struct NodeStatus {
     pub disk_used: u64,
     /// Space left on that disk, when the node can tell.
     pub disk_free: Option<u64>,
+    /// From 0.12: the owner's name for this mailbox
+    /// ([`crate::mailbox::OwnerCommand::SetName`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// From 0.12: when the node started, in milliseconds since the epoch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<i64>,
 }
 
 /// `POST /v1/inbox/fetch`: mail for the inbox this key collects. Over HTTP
@@ -171,4 +178,20 @@ pub struct InboxAckRequest {
 #[serde(rename_all = "camelCase")]
 pub struct BackupList {
     pub backups: Vec<BackupInfo>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn status_from_older_nodes_still_reads() {
+        // What a 0.11 node sends: no name or start time.
+        let old = r#"{"version":"0.11.0","nodeId":null,"devices":[],"mailWaiting":0,"mailBytes":0,"files":0,"fileBytes":0,"backups":0,"backupBytes":0,"diskUsed":0,"diskFree":null}"#;
+        let status: NodeStatus = serde_json::from_str(old).unwrap();
+        assert_eq!((status.name, status.started_at), (None, None));
+        let named = NodeStatus { name: Some("Home server".into()), started_at: Some(5), ..status };
+        let json = serde_json::to_string(&named).unwrap();
+        assert!(json.contains(r#""name":"Home server","startedAt":5"#), "{json}");
+    }
 }
