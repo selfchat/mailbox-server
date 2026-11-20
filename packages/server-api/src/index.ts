@@ -252,7 +252,16 @@ diskUsed: number;
 /**
  * Space left on that disk, when the node can tell.
  */
-diskFree: number | null }
+diskFree: number | null; 
+/**
+ * From 0.12: the owner's name for this mailbox
+ * ([`crate::mailbox::OwnerCommand::SetName`]).
+ */
+name?: string | null; 
+/**
+ * From 0.12: when the node started, in milliseconds since the epoch.
+ */
+startedAt?: number | null }
 
 /**
  * A change only the mailbox's owner may make. Sent as a [`SignedCommand`].
@@ -287,7 +296,13 @@ export type OwnerCommand =
 /**
  * Delete a file now.
  */
-{ type: "dropFile"; id: string }
+{ type: "dropFile"; id: string } | 
+/**
+ * From 0.12: a name for this mailbox, shown on all the owner's
+ * devices, such as "Home server". At most [`MAX_NAME_CHARS`]; `None`
+ * clears it. Kept by this node only, not copied to siblings.
+ */
+{ type: "setName"; name: string | null }
 
 export type PairRequest = { code: string; cert: DeviceCert }
 
@@ -314,6 +329,56 @@ relay?: string | null;
  * Where the node's HTTP API is, e.g. "https://node.example.com".
  */
 url?: string | null }
+
+/**
+ * From the node to the device that made the token.
+ */
+export type SetupHello = { 
+/**
+ * The node's iroh id, base64url. Pair with this node.
+ */
+node: string; 
+/**
+ * A relay where the node is reachable. Hint only.
+ */
+relay?: string | null; 
+/**
+ * [`SetupToken::proof`] for `node`.
+ */
+proof: string }
+
+export type SetupReply = 
+/**
+ * The device will pair now. The node stops trying.
+ */
+{ type: "ok" } | 
+/**
+ * Not this node: the proof is wrong, the token expired or was
+ * cancelled, or the device already paired a node with it. The node
+ * stops trying.
+ */
+{ type: "refused" }
+
+/**
+ * What the app hands the server, as one string (base64url JSON).
+ */
+export type SetupToken = { v: number; 
+/**
+ * The device to connect to: its iroh id, base64url.
+ */
+device: string; 
+/**
+ * A relay where the device was reachable. Hint only.
+ */
+relay?: string | null; 
+/**
+ * One-time pairing code: 32 random bytes, base64url.
+ */
+code: string; 
+/**
+ * When the token stops working, in milliseconds since the epoch.
+ */
+expires: number }
 
 /**
  * An [`OwnerCommand`] signed by one of the owner's devices.
