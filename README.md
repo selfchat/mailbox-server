@@ -1,8 +1,8 @@
 # selfchat server
 
-One Linux binary for selfchat personal nodes and community servers, plus the
+One Linux binary for selfchat mailbox servers and community servers, plus the
 protocol crates the app depends on. The app lives in
-[selfchat/app](https://github.com/selfchat/app).
+[selfchat/client](https://github.com/selfchat/client).
 
 ## Status
 

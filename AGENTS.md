@@ -1,6 +1,6 @@
 # Working on selfchat as an AI agent
 
-Rules for AI coding agents in **selfchat/app** and **selfchat/server**. They
+Rules for AI coding agents in **selfchat/client** and **selfchat/server**. They
 add to [CONTRIBUTING.md](CONTRIBUTING.md), which applies to everyone; where
 the two differ, this file wins for agents.
 
@@ -13,11 +13,11 @@ the two differ, this file wins for agents.
 - **Label every pull request when you open it** (`gh pr create --label ...`):
   - one type: `enhancement` (new or changed behaviour), `bug` (a fix) or
     `documentation` (docs only);
-  - every area it touches. selfchat/app: `area:core`, `area:ui`,
+  - every area it touches. selfchat/client: `area:core`, `area:ui`,
     `area:shell`, `area:ci`, `area:web`, `area:mobile`. selfchat/server:
     `area:proto`, `area:node`, `area:community`, `area:push`, `area:deploy`,
     `area:ci`;
-  - selfchat/app only: `release:minor` or `release:major` when the change is
+  - selfchat/client only: `release:minor` or `release:major` when the change is
     bigger than a patch release, or `no-release` when users won't notice it.
   If a label you need doesn't exist, create it (`gh label create`) and say so
   in the pull request. Keep labels up to date as commits are added.
@@ -25,14 +25,14 @@ the two differ, this file wins for agents.
   changed and why.
 - The pull request description lists every change, how it was tested, and
   what's left out. Close issues with `Closes #12`, one per line.
-- **Don't merge pull requests.** A person merges them by hand (in selfchat/app,
+- **Don't merge pull requests.** A person merges them by hand (in selfchat/client,
   merging also publishes a release). Push your commits, make sure CI passes,
   fix failures on the branch, and say the pull request is ready.
 - Exception: a `selfchat-proto` change needs its own selfchat/server pull
   request first, then a tag. The app's pull request then pins that tag (see
   CONTRIBUTING.md). Never merge a path dependency.
 
-## Releases (selfchat/app)
+## Releases (selfchat/client)
 
 - Merging a pull request into `main` publishes a release. Don't run
   `pnpm release` after merging, and don't open several pull requests for
@@ -76,7 +76,7 @@ idea gets its word there first, in both repositories.
 
 ## Checks before you push
 
-- selfchat/app: `cargo test --workspace`, `cargo clippy --workspace
+- selfchat/client: `cargo test --workspace`, `cargo clippy --workspace
   --all-targets`, `pnpm typecheck`. After changing Tauri commands or shared
   types, run `pnpm bindings` and commit `src/app/core/bindings.ts`.
 - selfchat/server: `cargo test --workspace`, `cargo clippy --workspace
