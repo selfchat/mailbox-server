@@ -1,8 +1,9 @@
 name: Security
 
 # Known vulnerabilities in dependencies, secrets in the code (its whole
-# history), and risky code. On every pull request, on main, and weekly,
-# since new advisories appear for code that hasn't changed.
+# history), and risky code. On every pull request (docs included, so a key
+# pasted into a doc is still caught), on main, and weekly, since new
+# advisories appear for code that hasn't changed.
 on:
   push:
     branches: [main]
@@ -10,6 +11,11 @@ on:
   schedule:
     - cron: "41 4 * * 1"
   workflow_dispatch:
+
+# A new push to a pull request cancels its run still in progress.
+concurrency:
+  group: security-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read

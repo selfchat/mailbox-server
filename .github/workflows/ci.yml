@@ -1,9 +1,19 @@
 name: CI
 
+# Docs-only changes skip CI; the Security workflow still scans them.
 on:
   push:
     branches: [main]
+    paths-ignore: ["**.md", "docs/**", ".claude/**"]
   pull_request:
+    paths-ignore: ["**.md", "docs/**", ".claude/**"]
+  # The static release builds, by hand. Tags build them in release.yml.
+  workflow_dispatch:
+
+# A new push to a pull request cancels its run still in progress.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test:
@@ -16,6 +26,9 @@ jobs:
           toolchain: stable
           components: clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # Pull requests reuse main's cache instead of uploading their own.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo test --workspace --locked
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: API types are up to date
@@ -32,6 +45,9 @@ jobs:
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # Pull requests reuse main's cache instead of uploading their own.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: sudo apt-get update && sudo apt-get install -y tcpdump
       - name: Build the check
         run: cargo test -p selfchat-node --features iroh --test privacy_check --no-run --locked
@@ -61,8 +77,12 @@ jobs:
           done < needles.txt
           exit $found
 
+  # The static release binaries, ARM included, only when run by hand:
+  # release.yml builds them for every tag. Tests cover the code on every
+  # pull request.
   build:
     name: Linux ${{ matrix.arch }}
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ${{ matrix.runner }}
     strategy:
       matrix:
@@ -78,6 +98,9 @@ jobs:
           toolchain: stable
           targets: ${{ matrix.arch }}-unknown-linux-musl
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # Pull requests reuse main's cache instead of uploading their own.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # The same static build the release publishes.
       - run: sudo apt-get update && sudo apt-get install -y musl-tools
       - run: cargo build --release -p selfchat-server --locked --target ${{ matrix.arch }}-unknown-linux-musl
