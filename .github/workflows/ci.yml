@@ -15,10 +15,13 @@ concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# Tests and the privacy check run on the machine CI_RUNNER names (a
+# JSON label or list of labels, e.g. ["self-hosted","ARM64"]), or on
+# GitHub's runners when it's unset. Release builds stay on GitHub's.
 jobs:
   test:
     name: Tests
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
@@ -38,7 +41,7 @@ jobs:
 
   privacy:
     name: Privacy check
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
@@ -48,7 +51,8 @@ jobs:
         with:
           # Pull requests reuse main's cache instead of uploading their own.
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: sudo apt-get update && sudo apt-get install -y tcpdump
+      - name: Install tcpdump
+        run: command -v tcpdump >/dev/null || (sudo apt-get update && sudo apt-get install -y tcpdump)
       - name: Build the check
         run: cargo test -p selfchat-node --features iroh --test privacy_check --no-run --locked
       # A full session over iroh on localhost: the test itself checks the
