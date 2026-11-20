@@ -65,6 +65,8 @@ impl Node {
             backup_bytes,
             disk_used,
             disk_free: disk_free(&self.config().data_dir),
+            name: None,
+            started_at: None,
         })
     }
 

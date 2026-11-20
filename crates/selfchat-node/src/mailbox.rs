@@ -125,6 +125,7 @@ impl Node {
             OwnerCommand::SetSiblings { nodes } => self.set_siblings(nodes).await,
             OwnerCommand::FileRecipients { id, devices } => self.set_file_recipients(id, *devices).await,
             OwnerCommand::DropFile { id } => self.drop_file(id).await,
+            OwnerCommand::SetName { .. } => Err(NodeError::Unsupported),
         }
     }
 
