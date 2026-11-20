@@ -1,33 +1,16 @@
-# selfchat personal node, for a Raspberry Pi, a NAS, a VPS or a spare PC.
-# No domain, certificate or port forwarding needed: the app reaches it by
-# its own key over iroh.
+# selfchat personal node. No ports, domain or web server needed.
 #
 #   docker compose up -d
 #   docker compose exec selfchat selfchat-server pair
-#
-# Then in the app: Settings > Mailbox > Add a server that's always on,
-# and scan the QR code or paste the link.
 
 services:
   selfchat:
-    # The published image, for x86-64 and ARM64. To build from a checkout
-    # of the source instead, add:  build: { context: .., dockerfile: deploy/Dockerfile }
     image: ghcr.io/selfchat/server:latest
     container_name: selfchat
     restart: unless-stopped
-    # Host networking lets devices on your Wi-Fi connect directly and
-    # makes direct connections from outside easier. On Docker Desktop
-    # (Windows/macOS), remove this line; it still works through relays.
-    network_mode: host
-    environment:
-      # The app only needs iroh. Keep the HTTP API on this machine.
-      SELFCHAT_LISTEN: 127.0.0.1:7480
     volumes:
       - selfchat-data:/var/lib/selfchat
-      # The storage and backup keys, kept apart from the data. Made on
-      # first start. Back this volume up somewhere else.
-      - selfchat-key:/etc/selfchat
-      # Daily encrypted backups (7 kept).
+      - selfchat-key:/etc/selfchat # storage and backup keys: back these up
       - selfchat-backups:/var/lib/selfchat-backups
 
 volumes:
