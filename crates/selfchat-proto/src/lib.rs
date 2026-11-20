@@ -17,6 +17,7 @@
 
 pub mod api;
 pub mod auth;
+pub mod code;
 pub mod dm;
 pub mod envelope;
 pub mod error;
