@@ -14,15 +14,21 @@ reach it by its own key, through your router.
 A Raspberry Pi 3, 4 or 5 with the 64-bit Raspberry Pi OS works well. Use a
 good SD card or, better, a USB drive.
 
-1. Open a terminal on the Pi (or connect with `ssh`).
-2. Run:
+1. In the app, open **Settings → Mailbox → Add a server that's always
+   on**, and copy the command it shows. It holds a one-time setup token,
+   so the server can find your app by itself.
+2. Open a terminal on the Pi (or connect with `ssh`), paste the command
+   and run it. Keep the app open: the server shows up there once it has
+   connected.
 
-   ```sh
-   curl -fsSL https://github.com/selfchat/releases/releases/download/server-v0.11.0/install.sh | sh
-   ```
+Without the app's command, run the installer on its own, then scan the QR
+code it shows, or paste the link under it, in the same place in the app:
 
-3. A QR code appears. In the app, open **Settings → Mailbox → Add a server
-   that's always on**, and scan it or paste the link under it.
+```sh
+curl -fsSL https://github.com/selfchat/releases/releases/download/server-v0.13.0/install.sh | sh
+```
+
+The Docker image takes the same token as `-e SELFCHAT_SETUP=…`.
 
 The server starts by itself whenever the Pi does.
 

@@ -6,7 +6,8 @@
 # Detects the CPU, installs the binary and a systemd service, makes the
 # storage and backup keys, starts it and prints a pairing QR code. Run
 # again to update. SELFCHAT_VERSION=0.11.0 picks a version; the newest
-# otherwise.
+# otherwise. With SELFCHAT_SETUP (a setup token the app puts in the
+# command) the server pairs with the app by itself, with no QR code.
 set -eu
 
 REPO="selfchat/releases"
@@ -60,6 +61,13 @@ fi
 $SUDO install -d -m 0700 -o selfchat -g selfchat /etc/selfchat
 $SUDO -u selfchat "$PREFIX/selfchat-server" --storage-key-file /etc/selfchat/storage.key init-key
 
+# The app's setup token, for the service to pick up. Once used it does
+# nothing, so it can stay.
+if [ -n "${SELFCHAT_SETUP:-}" ]; then
+  printf 'SELFCHAT_SETUP=%s\n' "$SELFCHAT_SETUP" > "$TMP/setup.env"
+  $SUDO install -m 0600 -o selfchat -g selfchat "$TMP/setup.env" /etc/selfchat/setup.env
+fi
+
 if command -v systemctl >/dev/null 2>&1; then
   curl -fsSL "$BASE/selfchat.service" -o "$TMP/selfchat.service" || fail "Couldn't download the service file."
   $SUDO install -m 0644 "$TMP/selfchat.service" /etc/systemd/system/selfchat.service
@@ -68,11 +76,19 @@ if command -v systemctl >/dev/null 2>&1; then
   $SUDO systemctl restart selfchat
   say "selfchat is running and starts with this machine."
 else
-  say "No systemd found. Start it with: selfchat-server run"
+  if [ -n "${SELFCHAT_SETUP:-}" ]; then
+    say "No systemd found. Start it with: SELFCHAT_SETUP=<the token from the app> selfchat-server run"
+  else
+    say "No systemd found. Start it with: selfchat-server run"
+  fi
 fi
 
 say ""
 say "Keep a copy of /etc/selfchat somewhere safe: it holds the keys your data and backups need."
 say ""
-say "Last step: pair it with your app."
-$SUDO -u selfchat env SELFCHAT_DATA_DIR=/var/lib/selfchat "$PREFIX/selfchat-server" pair
+if [ -n "${SELFCHAT_SETUP:-}" ]; then
+  say "It's connecting to your app now. Keep the app open: it shows the server once they've paired."
+else
+  say "Last step: pair it with your app."
+  $SUDO -u selfchat env SELFCHAT_DATA_DIR=/var/lib/selfchat "$PREFIX/selfchat-server" pair
+fi
