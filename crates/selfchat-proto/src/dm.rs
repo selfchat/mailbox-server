@@ -47,12 +47,24 @@ pub enum Request {
     /// changes and every few minutes; never stored or relayed, so a friend
     /// you haven't heard from lately counts as offline.
     Presence { from: DeviceCert, presence: Presence },
-    /// "Send me a key package so I can add you to a chat."
-    KeyPackage { from: DeviceCert },
+    /// "Send me a key package so I can add you to a chat." From someone
+    /// who isn't a friend yet, `first` carries the invite token and proof
+    /// of work ([`crate::first_contact`]).
+    KeyPackage {
+        from: DeviceCert,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        first: Option<crate::first_contact::FirstContact>,
+    },
     /// "You've been added to a chat." Carries the MLS Welcome, which
-    /// includes the ratchet tree.
+    /// includes the ratchet tree, and for a first contact, `first`.
     #[serde(rename_all = "camelCase")]
-    Welcome { from: DeviceCert, welcome: String, chat: ChatInfo },
+    Welcome {
+        from: DeviceCert,
+        welcome: String,
+        chat: ChatInfo,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        first: Option<crate::first_contact::FirstContact>,
+    },
     /// A commit or application message for a group, MLS-serialized.
     #[serde(rename_all = "camelCase")]
     Mls { from: DeviceCert, group: String, message: String },
@@ -80,7 +92,7 @@ impl Request {
         match self {
             Self::Ping { from }
             | Self::Presence { from, .. }
-            | Self::KeyPackage { from }
+            | Self::KeyPackage { from, .. }
             | Self::Welcome { from, .. }
             | Self::Mls { from, .. }
             | Self::Typing { from, .. }
