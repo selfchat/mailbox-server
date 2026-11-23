@@ -22,6 +22,10 @@
 //! Hints aren't signed and don't need to be: the device must present a
 //! certificate from the identity key before anything is sent to it.
 //!
+//! A link may also carry an invite token (`t=`), which the first request
+//! sends back ([`crate::first_contact`]). Resetting the link changes the
+//! token, so older links stop working for new requests.
+//!
 //! The older long form (signed JSON with a name, protocol v0.1) still parses.
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
@@ -45,6 +49,8 @@ pub struct FriendLink {
     pub name: Option<String>,
     /// A relay URL where `device` was reachable. Hint only.
     pub relay: Option<String>,
+    /// The invite token to send back with the first request.
+    pub invite: Option<String>,
 }
 
 /// The short link: identity key only.
@@ -60,6 +66,16 @@ pub fn encode_hinted(identity: &IdentityId, device: &IdentityId, relay: Option<&
         link.push_str(&host);
     }
     link
+}
+
+/// Adds an invite token to a short or hinted link.
+pub fn with_invite(link: &str, token: &str) -> String {
+    let sep = if link.contains('?') { '&' } else { '?' };
+    format!("{link}{sep}t={token}")
+}
+
+fn valid_token(t: &str) -> bool {
+    !t.is_empty() && t.len() <= 64 && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
 /// `https://euc1-1.relay.n0.iroh.link./` → `euc1-1.relay.n0.iroh.link`
@@ -83,11 +99,12 @@ pub fn decode(input: &str) -> Result<FriendLink> {
     let payload = payload.trim_end_matches('/');
 
     if let Some(identity) = IdentityId::decode(payload) {
-        let mut link = FriendLink { identity, device: None, name: None, relay: None };
+        let mut link = FriendLink { identity, device: None, name: None, relay: None, invite: None };
         for pair in query.split('&').filter(|p| !p.is_empty()) {
             match pair.split_once('=') {
                 Some(("d", d)) => link.device = IdentityId::decode(d),
                 Some(("r", r)) if valid_host(r) => link.relay = Some(format!("https://{r}./")),
+                Some(("t", t)) if valid_token(t) => link.invite = Some(t.to_owned()),
                 _ => {}
             }
         }
@@ -154,6 +171,7 @@ fn decode_long(payload: &str) -> Result<FriendLink> {
         device: Some(device),
         name: Some(wire.name),
         relay: wire.relay.filter(|r| r.len() <= 200 && r.starts_with("https://")),
+        invite: None,
     })
 }
 
@@ -168,7 +186,7 @@ mod tests {
         let link = encode_short(&id);
         assert_eq!(link.len(), SCHEME_PREFIX.len() + 43);
         let parsed = decode(&link).unwrap();
-        assert_eq!(parsed, FriendLink { identity: id, device: None, name: None, relay: None });
+        assert_eq!(parsed, FriendLink { identity: id, device: None, name: None, relay: None, invite: None });
         // Just the key works too, as does a trailing slash or whitespace.
         assert_eq!(decode(&id.encode()).unwrap().identity, id);
         assert_eq!(decode(&format!(" {link}/ ")).unwrap().identity, id);
@@ -186,7 +204,21 @@ mod tests {
         assert_eq!(parsed.relay.as_deref(), Some("https://euc1-1.relay.n0.iroh.link./"));
         // Bad hints are dropped, not fatal.
         let odd = format!("{}?d=nope&r=evil/path&x=1", encode_short(&id));
-        assert_eq!(decode(&odd).unwrap(), FriendLink { identity: id, device: None, name: None, relay: None });
+        assert_eq!(decode(&odd).unwrap(), FriendLink { identity: id, device: None, name: None, relay: None, invite: None });
+    }
+
+    #[test]
+    fn invite_tokens_ride_along() {
+        let id = RecoveryWords::generate().identity().id();
+        let dev = DeviceKey::generate().public();
+        let token = crate::first_contact::invite_token(&[1u8; 32], 0);
+        for base in [encode_short(&id), encode_hinted(&id, &dev, None)] {
+            let parsed = decode(&with_invite(&base, &token)).unwrap();
+            assert_eq!(parsed.invite.as_deref(), Some(token.as_str()));
+        }
+        // A link without one, or with a bad one, still works.
+        assert_eq!(decode(&encode_short(&id)).unwrap().invite, None);
+        assert_eq!(decode(&format!("{}?t=no%20way", encode_short(&id))).unwrap().invite, None);
     }
 
     #[test]

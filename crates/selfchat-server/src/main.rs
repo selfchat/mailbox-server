@@ -25,7 +25,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use qrcode::render::unicode::Dense1x2;
 use qrcode::QrCode;
 use selfchat_node::iroh_api::{IrohConfig, NodeEndpoint};
-use selfchat_node::{now_ms, Node, NodeConfig, StorageKey};
+use selfchat_node::{now_ms, GifService, Node, NodeConfig, StorageKey};
 use selfchat_proto::pairing::PairingLink;
 use selfchat_proto::setup::SetupToken;
 use tower_http::trace::TraceLayer;
@@ -134,6 +134,11 @@ struct RunArgs {
     /// it, with no `pair` step.
     #[arg(long, env = "SELFCHAT_SETUP", hide_env_values = true)]
     setup: Option<String>,
+
+    /// A KLIPY app key, to offer GIF search to the app. Searches go
+    /// through this server, so KLIPY never sees who's searching.
+    #[arg(long, env = "SELFCHAT_KLIPY_KEY", hide_env_values = true)]
+    klipy_key: Option<String>,
 }
 
 #[derive(clap::Args)]
@@ -302,6 +307,7 @@ async fn main() -> Result<()> {
         max_file_mb: 2048,
         no_iroh: false,
         setup: None,
+        klipy_key: std::env::var("SELFCHAT_KLIPY_KEY").ok(),
     }));
     match command {
         Command::Run(args) => run(&cli, args).await,
@@ -348,12 +354,13 @@ async fn main() -> Result<()> {
     }
 }
 
-async fn open_node(cli: &Cli, max_file_mb: Option<u64>) -> Result<Node> {
+async fn open_node(cli: &Cli, run: Option<&RunArgs>) -> Result<Node> {
     let data_dir = &cli.data_dir;
     let mut cfg = NodeConfig::new(data_dir);
     cfg.storage_key = Some(storage_key(cli)?);
-    if let Some(mb) = max_file_mb {
-        cfg.max_blob_bytes = mb * 1024 * 1024;
+    if let Some(run) = run {
+        cfg.max_blob_bytes = run.max_file_mb * 1024 * 1024;
+        cfg.gifs = run.klipy_key.clone().filter(|k| !k.trim().is_empty()).map(|k| GifService { klipy_key: k.trim().to_owned() });
     }
     Node::open(cfg)
         .await
@@ -365,7 +372,7 @@ async fn run(cli: &Cli, args: RunArgs) -> Result<()> {
     if !matches!(args.mode, RunMode::PersonalNode) {
         bail!("Community server mode arrives in Phase 5: Spaces. Run with --mode personal-node for now.");
     }
-    let node = open_node(cli, Some(args.max_file_mb)).await?;
+    let node = open_node(cli, Some(&args)).await?;
     let config = load_config(cli)?;
     match backup_setup(cli, config.backup.clone().unwrap_or_default(), true) {
         Ok(setup) => {
