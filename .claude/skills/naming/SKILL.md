@@ -77,6 +77,8 @@ request as the code that needs it.
 | **friend link** | The link anyone can use to send you a friend request. | `FriendLink` | invite link, profile link, contact link |
 | **friend code** | The short code you show someone in person so they can add you. | `FriendCode` | invite code, add code, PIN |
 | **Reset my link** | Making old friend links stop working (#90). | `reset_friend_link` | revoke, rotate (on screen) |
+| **invite token** | The secret in a friend link (`t=`) that a first request sends back. Docs and code only. | `invite`, `invite_token` | link code, key (for this) |
+| **Slow down bots** | The Privacy setting that makes a stranger's first request carry a proof of work. "Proof of work" in docs and code only. | `require_first_contact_work`, `ProofOfWork` | captcha, PoW (on screen), anti-spam |
 | **invite** | Only for groups and communities: asking someone to join one. | `invite` | (never for friends; that's a friend request) |
 | **group invite** | A group someone who isn't your friend added you to, waiting on the Friends page until you **join**, **decline** or **block**. | `invited_by`, `accept_invite`, `decline_invite` | group request, pending group |
 | **Privacy** | The settings page for who can reach you without being your friend: **Friend requests** (Everyone, People in your groups, Nobody), **Messages from anyone**, **Group invites from anyone**. | `PrivacySettings`, `RequestsFrom`, `messages_from_anyone`, `invites_from_anyone` | permissions, DM settings, safety settings |
