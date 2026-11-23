@@ -1,0 +1,134 @@
+//! Voice calls between two devices, from 0.16.
+//!
+//! 1. The caller sends [`Request::Ring`](crate::dm::Request::Ring) to each of
+//!    the friend's devices over [`crate::dm`].
+//! 2. The device that answers connects to the caller's device with [`ALPN`],
+//!    opens one bi-stream and writes one [`Answer`] frame (framed like
+//!    [`crate::dm`]: a 4-byte big-endian length, then JSON). The caller
+//!    answers with one [`Answered`] frame. Only the first device to answer
+//!    gets [`Answered::Ok`]; the caller tells the others to stop ringing.
+//! 3. Both sides then send audio as QUIC datagrams on that connection, each
+//!    one an [`AudioPacket`]: [`FRAME_MS`] of Opus at [`SAMPLE_RATE`], mono.
+//!    The connection is already encrypted end to end between the two
+//!    devices, so the audio needs nothing more.
+//! 4. Either side hangs up by closing the connection with [`HANG_UP`].
+//!
+//! iroh connects the two devices directly when it can and through a relay
+//! when it can't; the call works the same either way.
+
+use serde::{Deserialize, Serialize};
+
+use crate::identity::DeviceCert;
+
+/// ALPN for a voice call, version 1.
+pub const ALPN: &[u8] = b"selfchat/call/1";
+
+/// Audio sample rate, in Hz.
+pub const SAMPLE_RATE: u32 = 48_000;
+/// Audio in one packet, in milliseconds.
+pub const FRAME_MS: u32 = 20;
+/// Samples in one packet.
+pub const FRAME_SAMPLES: usize = (SAMPLE_RATE * FRAME_MS / 1000) as usize;
+
+/// Close code for hanging up.
+pub const HANG_UP: u32 = 0;
+/// Close code when the call couldn't go on (no audio for too long).
+pub const LOST: u32 = 1;
+
+/// Largest Opus payload in one packet. Far above what 20 ms of voice needs,
+/// and small enough for a datagram through a relay.
+pub const MAX_PAYLOAD: usize = 1000;
+
+/// "I'm answering this call", the first frame on a call connection.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Answer {
+    /// The answering device. The caller checks it names the device that
+    /// connected and belongs to the person it called.
+    pub from: DeviceCert,
+    /// The call id from the ring.
+    pub call: String,
+}
+
+/// The caller's reply to an [`Answer`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum Answered {
+    /// You have the call. Audio starts now.
+    Ok,
+    /// The call is over, or another device answered first.
+    Gone,
+}
+
+/// The kind byte that starts an [`AudioPacket`].
+const AUDIO: u8 = 1;
+
+/// One datagram of audio: a kind byte (1), a 4-byte big-endian sequence
+/// number, then the Opus payload. The sequence number goes up by one per
+/// packet, so the receiver can put packets back in order and notice ones
+/// that were lost. Datagrams of an unknown kind are ignored, so later
+/// versions can add more.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AudioPacket<'a> {
+    pub seq: u32,
+    pub opus: &'a [u8],
+}
+
+impl<'a> AudioPacket<'a> {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(5 + self.opus.len());
+        out.push(AUDIO);
+        out.extend_from_slice(&self.seq.to_be_bytes());
+        out.extend_from_slice(self.opus);
+        out
+    }
+
+    /// `None` for a datagram of another kind, or one that's too short or
+    /// too long.
+    pub fn decode(datagram: &'a [u8]) -> Option<Self> {
+        let (&kind, rest) = datagram.split_first()?;
+        if kind != AUDIO || rest.len() < 4 || rest.len() - 4 > MAX_PAYLOAD {
+            return None;
+        }
+        let seq = u32::from_be_bytes(rest[..4].try_into().ok()?);
+        Some(Self { seq, opus: &rest[4..] })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dm::{decode_frame_body, encode_frame};
+    use crate::identity::{DeviceKey, RecoveryWords};
+
+    #[test]
+    fn audio_packets_round_trip() {
+        let p = AudioPacket { seq: 0x0102_0304, opus: &[9, 8, 7] };
+        let bytes = p.encode();
+        assert_eq!(bytes, vec![1, 1, 2, 3, 4, 9, 8, 7]);
+        assert_eq!(AudioPacket::decode(&bytes), Some(p));
+    }
+
+    #[test]
+    fn other_datagrams_are_ignored() {
+        assert_eq!(AudioPacket::decode(&[]), None);
+        assert_eq!(AudioPacket::decode(&[1, 0, 0]), None);
+        assert_eq!(AudioPacket::decode(&[2, 0, 0, 0, 1, 5]), None);
+        let big = AudioPacket { seq: 1, opus: &[0; MAX_PAYLOAD + 1] }.encode();
+        assert_eq!(AudioPacket::decode(&big), None);
+    }
+
+    #[test]
+    fn answers_are_framed_json() {
+        let cert = RecoveryWords::generate().identity().certify(&DeviceKey::generate(), 1);
+        let a = Answer { from: cert, call: "k".into() };
+        let frame = encode_frame(&a).unwrap();
+        assert_eq!(decode_frame_body::<Answer>(&frame[4..]).unwrap(), a);
+        assert_eq!(serde_json::to_string(&Answered::Gone).unwrap(), r#"{"type":"gone"}"#);
+    }
+
+    #[test]
+    fn a_frame_is_twenty_milliseconds() {
+        assert_eq!(FRAME_SAMPLES, 960);
+    }
+}

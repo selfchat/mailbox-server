@@ -37,7 +37,7 @@ Every page of https://docs.iroh.computer, saved on 2026-11-19, one file per page
 ## How selfchat/server uses iroh
 
 - The personal node's endpoint is in `crates/selfchat-node/src/iroh_api.rs`: `presets::Minimal`, its own key in `node.key`, iroh's default relays (the current relay is kept in node_meta for `selfchat-server pair`), and address lookup through the Mainline DHT and mDNS (service `selfchat`). It serves the `selfchat/node/1` ALPN.
-- The protocol crate defines every ALPN and record the app relies on: `selfchat-proto` `dm::ALPN` (`selfchat/dm/1`), `node::ALPN` (`selfchat/node/1`), `link::ALPN` (`selfchat/link/1`), the identity record (`record.rs`, name `_selfchat`), link codes (`link.rs`) and friend codes (`friend_code.rs`).
+- The protocol crate defines every ALPN and record the app relies on: `selfchat-proto` `dm::ALPN` (`selfchat/dm/1`), `node::ALPN` (`selfchat/node/1`), `link::ALPN` (`selfchat/link/1`), `call::ALPN` (`selfchat/call/1`, voice calls), the identity record (`record.rs`, name `_selfchat`), link codes (`link.rs`) and friend codes (`friend_code.rs`).
 - Changing an ALPN or record format is a protocol change: see CONTRIBUTING.md, "Protocol changes".
 
 ## Refresh

@@ -3,6 +3,7 @@
 //! - identity and device keys ([`identity`]) and friend links ([`friend_link`])
 //! - signed HTTP requests from a device ([`auth`])
 //! - device-to-device messaging over iroh, with MLS ([`dm`])
+//! - voice calls between two devices ([`call`])
 //! - linking a new device to an account with a short code ([`link`])
 //! - identity records published to the Mainline DHT ([`record`])
 //! - envelopes that carry MLS ciphertext to a mailbox ([`envelope`]), by
@@ -17,6 +18,7 @@
 
 pub mod api;
 pub mod auth;
+pub mod call;
 pub mod code;
 pub mod dm;
 pub mod envelope;
