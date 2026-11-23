@@ -98,8 +98,17 @@ pub(crate) async fn migrate(node: &Node) -> Result<()> {
             .await?;
         old_files.push(old);
     }
-    for t in ["old_mail_acks", "old_mail", "old_key_packages", "old_devices", "old_backups", "old_blobs", "old_owners"] {
-        sqlx::query(&format!("DROP TABLE {t}")).execute(&mut *tx).await?;
+    // Whole statements, so every query is fixed text.
+    for sql in [
+        "DROP TABLE old_mail_acks",
+        "DROP TABLE old_mail",
+        "DROP TABLE old_key_packages",
+        "DROP TABLE old_devices",
+        "DROP TABLE old_backups",
+        "DROP TABLE old_blobs",
+        "DROP TABLE old_owners",
+    ] {
+        sqlx::query(sql).execute(&mut *tx).await?;
     }
     tx.commit().await?;
     // Only now that the sealed copies are committed.
