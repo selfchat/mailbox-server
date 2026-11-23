@@ -26,7 +26,7 @@ Everyday messaging are done (v0.11.0); calls come next, in Phase 4.
 | Encrypted storage, nothing identifying in logs, abuse limits, `status` and `unpair` | Done (v0.11.0) |
 | Copies between a person's personal nodes, replace a lost node | Done (v0.11.0) |
 | Scheduled backups to OpenDAL destinations (S3, SFTP, WebDAV…) | Done (v0.11.0) |
-| Community servers | Phase 5: Spaces |
+| Community servers | Phase 5: Communities |
 | Push relay | Phase 6: Mobile |
 | Mirrors | Resilience |
 
@@ -36,7 +36,7 @@ Everyday messaging are done (v0.11.0); calls come next, in Phase 4.
 crates/
   selfchat-proto/       Shared protocol: keys, envelopes, signed log, API types
   selfchat-node/        Personal node engine and its HTTP API (also embedded by the app)
-  selfchat-community/   Spaces, rooms, roles, accounts, search, uploads, mirroring (Phase 5: Spaces)
+  selfchat-community/   Communities, rooms, roles, accounts, search, uploads, mirroring (Phase 5: Communities)
   selfchat-server/      The binary: CLI, modes, HTTP
   selfchat-push-relay/  Content-free push relay for Apple and Google (Phase 6: Mobile)
 migrations/sqlite|postgres
