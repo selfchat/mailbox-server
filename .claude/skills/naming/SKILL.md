@@ -110,6 +110,7 @@ spaces have voice rooms instead.
 | **missed call** | A call nobody answered. It shows in the chat for both people. | `CallOutcome::Missed` | unanswered call |
 | **Turn off microphone**, **Turn on microphone** | Stopping your voice reaching the call, and letting it through again. | `microphone` | mute and unmute (mute is for chats) |
 | **microphone**, **speaker** | The devices a call uses: the microphone you talk into, and where you hear the call (built-in speakers, headphones or Bluetooth). Picked under **Microphone and speaker** in the call bar; **Same as the system** follows the computer's own choice. | `microphone`, `speaker`, `CallDevices` | input, output, audio device, mic |
+| **Call details** | The numbers behind a call, for the curious: how it's connected, round trip, jitter, packet loss, sending and receiving rates, levels and codec. Opened from the call bar. | `CallStats`, `call_stats` | stats for nerds, diagnostics, debug info, statistics (on screen) |
 
 ## Spaces (community servers)
 
