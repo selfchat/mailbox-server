@@ -15,6 +15,10 @@ pub mod http;
 pub mod iroh_api;
 
 pub mod files;
+#[cfg(feature = "gifs")]
+mod gifs;
+#[cfg(feature = "gifs")]
+pub use gifs::GifService;
 mod legacy;
 pub mod limits;
 pub mod setup;
@@ -62,6 +66,8 @@ pub enum NodeError {
     /// A part arrived out of order; the node has this many bytes.
     #[error("Send the upload from byte {0}.")]
     BadUpload(u64),
+    #[error("The GIF service didn't answer. Try again in a moment.")]
+    GifService,
     #[error("A mailbox name can be at most 64 characters.")]
     BadName,
     #[error("This personal node can't do that yet. Update it to the latest version.")]
@@ -137,6 +143,9 @@ pub struct NodeConfig {
     pub pairing_ttl_ms: i64,
     /// What each sender may do without being an owner, per minute.
     pub rate_limits: limits::RateLimits,
+    /// GIF search for the owners, through the node. Off unless set.
+    #[cfg(feature = "gifs")]
+    pub gifs: Option<GifService>,
 }
 
 impl NodeConfig {
@@ -151,6 +160,8 @@ impl NodeConfig {
             backups_kept: 3,
             pairing_ttl_ms: 15 * 60 * 1000,
             rate_limits: limits::RateLimits::default(),
+            #[cfg(feature = "gifs")]
+            gifs: None,
         }
     }
 }
@@ -181,6 +192,8 @@ struct Inner {
     limiter: limits::Limiter,
     /// When this node was opened, in milliseconds since the epoch.
     started_at: i64,
+    #[cfg(feature = "gifs")]
+    gifs: Option<gifs::Gifs>,
 }
 
 fn valid_hash(hash: &str) -> bool {
@@ -205,7 +218,19 @@ impl Node {
             tracing::warn!("no storage key set: the node's data folder isn't encrypted at rest");
         }
         let limiter = limits::Limiter::new(cfg.rate_limits);
-        let node = Self { inner: Arc::new(Inner { db, cfg, vault, limiter, started_at: now_ms() }) };
+        #[cfg(feature = "gifs")]
+        let gifs = cfg.gifs.clone().map(gifs::Gifs::new);
+        let node = Self {
+            inner: Arc::new(Inner {
+                db,
+                cfg,
+                vault,
+                limiter,
+                started_at: now_ms(),
+                #[cfg(feature = "gifs")]
+                gifs,
+            }),
+        };
         match node.meta(META_VAULT_CHECK).await? {
             Some(check) if check != node.vault().check_value() => return Err(NodeError::WrongKey),
             Some(_) => {}
@@ -219,6 +244,42 @@ impl Node {
 
     pub fn config(&self) -> &NodeConfig {
         &self.inner.cfg
+    }
+
+    /// What this node can do: [`FEATURES`], plus `"gifs"` when it's set up
+    /// with a GIF service.
+    pub fn features(&self) -> Vec<String> {
+        let mut f: Vec<String> = FEATURES.iter().map(|f| f.to_string()).collect();
+        #[cfg(feature = "gifs")]
+        if self.inner.gifs.is_some() {
+            f.push("gifs".into());
+        }
+        f
+    }
+
+    // GIFs -------------------------------------------------------------------
+
+    /// GIFs for the owner's device: matching `query`, or trending when it's
+    /// empty, and the next page if there's more.
+    pub async fn gif_search(&self, cert: &DeviceCert, query: &str, page: u32) -> Result<(Vec<selfchat_proto::node::Gif>, Option<u32>)> {
+        self.authorize(cert).await?;
+        #[cfg(feature = "gifs")]
+        if let Some(g) = &self.inner.gifs {
+            return g.search(query, page).await;
+        }
+        let _ = (query, page);
+        Err(NodeError::Unsupported)
+    }
+
+    /// Part of a GIF from the owner's searches, and its whole size.
+    pub async fn gif_part(&self, cert: &DeviceCert, id: &str, preview: bool, offset: u64, max: usize) -> Result<(Vec<u8>, u64)> {
+        self.authorize(cert).await?;
+        #[cfg(feature = "gifs")]
+        if let Some(g) = &self.inner.gifs {
+            return g.part(id, preview, offset, max).await;
+        }
+        let _ = (id, preview, offset, max);
+        Err(NodeError::Unsupported)
     }
 
     fn db(&self) -> &SqlitePool {
