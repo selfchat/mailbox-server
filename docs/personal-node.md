@@ -188,3 +188,12 @@ Every setting has a default. Flags and environment variables:
 | `--storage-key` | `SELFCHAT_STORAGE_KEY` | read from the key file |
 | `--backup-key-file` | `SELFCHAT_BACKUP_KEY_FILE` | `/etc/selfchat/backup.age` |
 | `--backup-dir` | `SELFCHAT_BACKUP_DIR` | `/var/lib/selfchat-backups` |
+| `--klipy-key` | `SELFCHAT_KLIPY_KEY` | none: no GIF search |
+
+### GIF search
+
+Set `SELFCHAT_KLIPY_KEY` to a KLIPY app key (from https://partner.klipy.com)
+to offer GIF search to your devices. Searches and the GIFs themselves go
+through the server, so KLIPY sees the server's address and one id for the
+whole server, never who is searching or who they chat with. Only your own
+devices can search. Without a key, the app's GIF button stays hidden.

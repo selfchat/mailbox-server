@@ -1,0 +1,212 @@
+//! GIF search for the owner's devices, through the node.
+//!
+//! The node asks the GIF service (KLIPY) and fetches the GIFs itself, so the
+//! service sees the node's address and one id for the whole node, never the
+//! person searching, their device or who they chat with. Only the owner's
+//! devices may search. Results are remembered for a while so a device can
+//! fetch the GIFs it was shown, by id: the node never fetches an address a
+//! device gives it.
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::Mutex;
+
+use selfchat_proto::node::Gif;
+
+use crate::{NodeError, Result};
+
+/// The GIF service a node is set up with.
+#[derive(Debug, Clone)]
+pub struct GifService {
+    /// The KLIPY app key.
+    pub klipy_key: String,
+}
+
+/// GIFs per search page.
+const PER_PAGE: u32 = 24;
+/// Searches longer than this are cut.
+const MAX_QUERY: usize = 50;
+/// The largest GIF the node fetches.
+const MAX_GIF_BYTES: usize = 15 * 1024 * 1024;
+/// GIFs remembered from searches, newest kept.
+const REMEMBERED: usize = 2000;
+/// Fetched GIFs kept in memory, for the parts that follow the first.
+const CACHED: usize = 24;
+
+#[derive(Clone)]
+struct Found {
+    preview: String,
+    full: String,
+}
+
+pub(crate) struct Gifs {
+    service: GifService,
+    http: reqwest::Client,
+    /// One id for the whole node, so the service can't tell people apart.
+    customer: String,
+    found: Mutex<(HashMap<String, Found>, VecDeque<String>)>,
+    cache: Mutex<VecDeque<(String, std::sync::Arc<Vec<u8>>)>>,
+}
+
+impl Gifs {
+    pub(crate) fn new(service: GifService) -> Self {
+        let http = reqwest::Client::builder()
+            .user_agent("selfchat-server")
+            .timeout(std::time::Duration::from_secs(20))
+            .redirect(reqwest::redirect::Policy::limited(3))
+            .build()
+            .unwrap_or_default();
+        Self {
+            service,
+            http,
+            customer: hex::encode(rand::random::<[u8; 16]>()),
+            found: Mutex::default(),
+            cache: Mutex::default(),
+        }
+    }
+
+    /// GIFs for `query` (trending when empty), and the next page if any.
+    pub(crate) async fn search(&self, query: &str, page: u32) -> Result<(Vec<Gif>, Option<u32>)> {
+        let query: String = query.trim().chars().take(MAX_QUERY).collect();
+        let page = page.max(1);
+        let base = format!("https://api.klipy.com/api/v1/{}/gifs", self.service.klipy_key);
+        let mut req = if query.is_empty() {
+            self.http.get(format!("{base}/trending"))
+        } else {
+            self.http.get(format!("{base}/search")).query(&[("q", query.as_str())])
+        };
+        req = req.query(&[
+            ("page", page.to_string()),
+            ("per_page", PER_PAGE.to_string()),
+            ("customer_id", self.customer.clone()),
+            ("content_filter", "medium".into()),
+        ]);
+        let body: serde_json::Value = req
+            .send()
+            .await
+            .and_then(|r| r.error_for_status())
+            .map_err(gif_error)?
+            .json()
+            .await
+            .map_err(gif_error)?;
+        let (gifs, found, more) = parse_klipy(&body);
+        {
+            let mut f = self.found.lock().unwrap_or_else(|p| p.into_inner());
+            for (id, item) in found {
+                if f.0.insert(id.clone(), item).is_none() {
+                    f.1.push_back(id);
+                }
+            }
+            while f.1.len() > REMEMBERED {
+                if let Some(old) = f.1.pop_front() {
+                    f.0.remove(&old);
+                }
+            }
+        }
+        Ok((gifs, more.then_some(page + 1)))
+    }
+
+    /// Part of a GIF from the searches, from `offset`, and its whole size.
+    pub(crate) async fn part(&self, id: &str, preview: bool, offset: u64, max: usize) -> Result<(Vec<u8>, u64)> {
+        let url = {
+            let f = self.found.lock().unwrap_or_else(|p| p.into_inner());
+            let found = f.0.get(id).ok_or(NodeError::NotFound)?;
+            if preview { found.preview.clone() } else { found.full.clone() }
+        };
+        let bytes = self.fetch(&url).await?;
+        let total = bytes.len() as u64;
+        let start = offset.min(total) as usize;
+        let end = (start + max).min(bytes.len());
+        Ok((bytes[start..end].to_vec(), total))
+    }
+
+    async fn fetch(&self, url: &str) -> Result<std::sync::Arc<Vec<u8>>> {
+        if let Some((_, b)) = self.cache.lock().unwrap_or_else(|p| p.into_inner()).iter().find(|(u, _)| u == url) {
+            return Ok(b.clone());
+        }
+        let mut res = self.http.get(url).send().await.and_then(|r| r.error_for_status()).map_err(gif_error)?;
+        let mut bytes = Vec::new();
+        while let Some(chunk) = res.chunk().await.map_err(gif_error)? {
+            bytes.extend_from_slice(&chunk);
+            if bytes.len() > MAX_GIF_BYTES {
+                return Err(NodeError::TooLarge);
+            }
+        }
+        let bytes = std::sync::Arc::new(bytes);
+        let mut c = self.cache.lock().unwrap_or_else(|p| p.into_inner());
+        c.push_back((url.to_owned(), bytes.clone()));
+        while c.len() > CACHED {
+            c.pop_front();
+        }
+        Ok(bytes)
+    }
+}
+
+fn gif_error(e: reqwest::Error) -> NodeError {
+    tracing::warn!(error = %e.without_url(), "GIF service request failed");
+    NodeError::GifService
+}
+
+/// Results from a KLIPY search or trending answer: the GIFs, where each
+/// one's preview and full GIF are, and whether there's another page.
+fn parse_klipy(body: &serde_json::Value) -> (Vec<Gif>, Vec<(String, Found)>, bool) {
+    let data = &body["data"];
+    let items = data["data"].as_array().cloned().unwrap_or_default();
+    let mut gifs = Vec::new();
+    let mut found = Vec::new();
+    for item in &items {
+        let id = match &item["id"] {
+            serde_json::Value::String(s) => s.clone(),
+            serde_json::Value::Number(n) => n.to_string(),
+            _ => continue,
+        };
+        let file = &item["file"];
+        let gif = |size: &str| {
+            let g = &file[size]["gif"];
+            g["url"].as_str().map(|u| (u.to_owned(), g["width"].as_u64().unwrap_or(0), g["height"].as_u64().unwrap_or(0)))
+        };
+        // The picker shows a small one; sending uses a medium one, big
+        // enough to look right in a chat and small enough to send quickly.
+        let Some((full, width, height)) = gif("md").or_else(|| gif("hd")).or_else(|| gif("sm")) else { continue };
+        let preview = gif("sm").or_else(|| gif("xs")).map_or_else(|| full.clone(), |p| p.0);
+        if !full.starts_with("https://") || !preview.starts_with("https://") {
+            continue;
+        }
+        let title = item["title"].as_str().unwrap_or("GIF").chars().take(100).collect();
+        let id = format!("klipy-{id}");
+        gifs.push(Gif { id: id.clone(), title, width: width as u32, height: height as u32 });
+        found.push((id, Found { preview, full }));
+    }
+    let more = data["has_next"].as_bool().unwrap_or(false);
+    (gifs, found, more)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_klipy_results() {
+        let body = serde_json::json!({
+            "result": true,
+            "data": {
+                "data": [
+                    {
+                        "id": 123, "title": "Cat waves",
+                        "file": {
+                            "md": { "gif": { "url": "https://static.klipy.com/md.gif", "width": 320, "height": 240 } },
+                            "sm": { "gif": { "url": "https://static.klipy.com/sm.gif", "width": 160, "height": 120 } }
+                        }
+                    },
+                    { "id": "bad", "file": { "md": { "gif": { "url": "http://insecure.example/x.gif" } } } },
+                    { "id": "none", "file": {} }
+                ],
+                "current_page": 1, "per_page": 24, "has_next": true
+            }
+        });
+        let (gifs, found, more) = parse_klipy(&body);
+        assert!(more);
+        assert_eq!(gifs, vec![Gif { id: "klipy-123".into(), title: "Cat waves".into(), width: 320, height: 240 }]);
+        assert_eq!(found[0].1.preview, "https://static.klipy.com/sm.gif");
+        assert_eq!(found[0].1.full, "https://static.klipy.com/md.gif");
+    }
+}

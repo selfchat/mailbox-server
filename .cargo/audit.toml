@@ -2,9 +2,6 @@
 # Every advisory allowed here has a reason and an issue to remove it.
 [advisories]
 ignore = [
-    # SQLite C library bug, fixed in libsqlite3-sys 0.39. Needs sqlx 0.9.
-    # selfchat/server#60
-    "RUSTSEC-2026-0459",
     # crypto-bigint 0.5 timing, via OpenMLS's P-256/P-384 crates, which the
     # ciphersuite (X25519/Ed25519) doesn't use. Needs a newer OpenMLS.
     # selfchat/server#61

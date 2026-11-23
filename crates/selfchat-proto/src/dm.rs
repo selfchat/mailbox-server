@@ -47,12 +47,24 @@ pub enum Request {
     /// changes and every few minutes; never stored or relayed, so a friend
     /// you haven't heard from lately counts as offline.
     Presence { from: DeviceCert, presence: Presence },
-    /// "Send me a key package so I can add you to a chat."
-    KeyPackage { from: DeviceCert },
+    /// "Send me a key package so I can add you to a chat." From someone
+    /// who isn't a friend yet, `first` carries the invite token and proof
+    /// of work ([`crate::first_contact`]).
+    KeyPackage {
+        from: DeviceCert,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        first: Option<crate::first_contact::FirstContact>,
+    },
     /// "You've been added to a chat." Carries the MLS Welcome, which
-    /// includes the ratchet tree.
+    /// includes the ratchet tree, and for a first contact, `first`.
     #[serde(rename_all = "camelCase")]
-    Welcome { from: DeviceCert, welcome: String, chat: ChatInfo },
+    Welcome {
+        from: DeviceCert,
+        welcome: String,
+        chat: ChatInfo,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        first: Option<crate::first_contact::FirstContact>,
+    },
     /// A commit or application message for a group, MLS-serialized.
     #[serde(rename_all = "camelCase")]
     Mls { from: DeviceCert, group: String, message: String },
@@ -80,7 +92,7 @@ impl Request {
         match self {
             Self::Ping { from }
             | Self::Presence { from, .. }
-            | Self::KeyPackage { from }
+            | Self::KeyPackage { from, .. }
             | Self::Welcome { from, .. }
             | Self::Mls { from, .. }
             | Self::Typing { from, .. }
@@ -237,6 +249,10 @@ pub enum AppMessage {
         /// as it is.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         status: Option<CustomStatus>,
+        /// From 0.16: the profile banner (see [`Banner`]); `""` removes it.
+        /// Left out by older apps, which leaves the current one as it is.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        banner: Option<String>,
     },
     /// The chat's title or members changed.
     Chat { info: ChatInfo },
@@ -324,6 +340,52 @@ pub const MAX_AVATAR_BYTES: usize = 96 * 1024;
 
 /// Longest "About me" in [`AppMessage::Profile`], in characters.
 pub const MAX_ABOUT_CHARS: usize = 190;
+/// Largest banner picture, as a `data:image/...;base64,` URL.
+pub const MAX_BANNER_BYTES: usize = 192 * 1024;
+
+/// A profile banner, as sent in [`AppMessage::Profile`]:
+///
+/// - `color:#rrggbb`
+/// - `gradient:#rrggbb,#rrggbb,<angle in degrees>`
+/// - a picture: `data:image/webp;base64,...` (or png, jpeg), at most
+///   [`MAX_BANNER_BYTES`]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Banner {
+    Color(String),
+    Gradient { from: String, to: String, angle: u16 },
+    Picture(String),
+}
+
+fn hex_color(c: &str) -> bool {
+    c.len() == 7 && c.starts_with('#') && c[1..].chars().all(|ch| ch.is_ascii_hexdigit())
+}
+
+impl Banner {
+    /// Reads a banner, or None if it isn't one this version understands.
+    pub fn parse(s: &str) -> Option<Banner> {
+        if let Some(c) = s.strip_prefix("color:") {
+            return hex_color(c).then(|| Banner::Color(c.to_owned()));
+        }
+        if let Some(g) = s.strip_prefix("gradient:") {
+            let mut parts = g.split(',');
+            let (from, to, angle) = (parts.next()?, parts.next()?, parts.next()?.parse::<u16>().ok()?);
+            return (hex_color(from) && hex_color(to) && angle < 360 && parts.next().is_none())
+                .then(|| Banner::Gradient { from: from.to_owned(), to: to.to_owned(), angle });
+        }
+        let picture = ["data:image/webp;base64,", "data:image/png;base64,", "data:image/jpeg;base64,"]
+            .iter()
+            .any(|p| s.starts_with(p));
+        (picture && s.len() <= MAX_BANNER_BYTES).then(|| Banner::Picture(s.to_owned()))
+    }
+
+    pub fn encode(&self) -> String {
+        match self {
+            Banner::Color(c) => format!("color:{c}"),
+            Banner::Gradient { from, to, angle } => format!("gradient:{from},{to},{angle}"),
+            Banner::Picture(p) => p.clone(),
+        }
+    }
+}
 
 /// Longest custom status text, in characters.
 pub const MAX_STATUS_CHARS: usize = 80;
@@ -429,7 +491,7 @@ mod profile_tests {
         let m: AppMessage = serde_json::from_str(old).unwrap();
         assert_eq!(
             m,
-            AppMessage::Profile { name: "Alice".into(), color: "#c8f542".into(), avatar: None, about: None, status: None }
+            AppMessage::Profile { name: "Alice".into(), color: "#c8f542".into(), avatar: None, about: None, status: None, banner: None }
         );
         let json = serde_json::to_string(&m).unwrap();
         assert!(!json.contains("avatar"));
@@ -446,6 +508,26 @@ mod profile_tests {
     }
 
     #[test]
+    fn banners_parse_and_round_trip() {
+        for b in [
+            Banner::Color("#c8f542".into()),
+            Banner::Gradient { from: "#c8f542".into(), to: "#42d6f5".into(), angle: 135 },
+            Banner::Picture("data:image/webp;base64,AAAA".into()),
+        ] {
+            assert_eq!(Banner::parse(&b.encode()), Some(b));
+        }
+        for bad in ["color:red", "gradient:#000000,#ffffff", "gradient:#000000,#ffffff,400", "data:text/html;base64,AA", "javascript:x"] {
+            assert_eq!(Banner::parse(bad), None, "{bad}");
+        }
+        let huge = format!("data:image/png;base64,{}", "A".repeat(MAX_BANNER_BYTES));
+        assert_eq!(Banner::parse(&huge), None);
+        // Older apps leave it out.
+        let old = r##"{"t":"profile","name":"Alice","color":"#c8f542"}"##;
+        let AppMessage::Profile { banner, .. } = serde_json::from_str::<AppMessage>(old).unwrap() else { panic!() };
+        assert_eq!(banner, None);
+    }
+
+    #[test]
     fn about_me_and_custom_status_round_trip() {
         let m = AppMessage::Profile {
             name: "Bob".into(),
@@ -453,6 +535,7 @@ mod profile_tests {
             avatar: None,
             about: Some("Plays the cello.".into()),
             status: Some(CustomStatus { text: "On holiday".into(), emoji: Some("🌴".into()), until: Some(1_700_000_000_000) }),
+            banner: None,
         };
         let json = serde_json::to_string(&m).unwrap();
         assert!(json.contains(r#""status":{"text":"On holiday","emoji":"🌴","until":1700000000000}"#), "{json}");
@@ -464,6 +547,7 @@ mod profile_tests {
             avatar: None,
             about: Some(String::new()),
             status: Some(CustomStatus { text: String::new(), emoji: None, until: None }),
+            banner: None,
         };
         let json = serde_json::to_string(&clear).unwrap();
         assert!(json.contains(r#""about":"","status":{"text":""}"#), "{json}");
@@ -482,6 +566,7 @@ mod profile_tests {
             avatar: None,
             about: Some("Hi".into()),
             status: Some(CustomStatus { text: "Busy".into(), emoji: None, until: None }),
+            banner: None,
         };
         let json = serde_json::to_string(&m).unwrap();
         assert_eq!(

@@ -89,7 +89,7 @@ export type ErrorCode =
 
 export type Event = { 
 /**
- * The space key, base64url. A space is its key, not a server.
+ * The community key, base64url. A community is its key, not a server.
  */
 space: string; 
 /**
