@@ -13,7 +13,13 @@
 //! d=<device id, base64url>          one per device
 //! n=<personal node id or URL>       one per personal node of the person's own
 //! m=<inbox id> <mailbox id>         one per mailbox, in the order to try
+//! x=<new> <at> <old sig> <new sig>   once, after the person replaced their words
 //! ```
+//!
+//! `x=` (from 0.18) says the account moved to a new identity key
+//! ([`crate::key_change`]). A record with it lists nothing else; apps that
+//! find it check both signatures, move their friend to the new key and
+//! look that up instead.
 //!
 //! `m=` (from 0.10) is the ordered list of mailboxes: the person's own
 //! nodes and built-in mailboxes first, then friends' mailboxes they
@@ -57,6 +63,9 @@ pub struct IdentityRecord {
     pub nodes: Vec<String>,
     /// Every mailbox, in the order senders should try them.
     pub mailboxes: Vec<MailboxEntry>,
+    /// The account moved to a new key: the `x=` entry, as written. Read it
+    /// with [`crate::key_change::KeyChange::from_record`], which checks it.
+    pub moved: Option<String>,
 }
 
 impl IdentityRecord {
@@ -69,6 +78,9 @@ impl IdentityRecord {
                 return Err(Error::BadEnvelope);
             }
             out.push(format!("m={} {}", m.inbox, m.mailbox));
+        }
+        if let Some(x) = &self.moved {
+            out.push(format!("x={x}"));
         }
         let size: usize = out.iter().map(|s| s.len() + TXT_OVERHEAD).sum();
         if size > MAX_TXT_BYTES || out.iter().any(|s| s.len() > 255) {
@@ -100,6 +112,7 @@ impl IdentityRecord {
                         record.mailboxes.push(MailboxEntry { inbox: inbox.into(), mailbox: mailbox.into() });
                     }
                 }
+                Some(("x", x)) if !x.is_empty() && record.moved.is_none() => record.moved = Some(x.to_string()),
                 _ => {}
             }
         }
@@ -124,6 +137,7 @@ mod tests {
             devices: (0..8).map(|_| DeviceKey::generate().public().encode()).collect(),
             nodes: vec!["https://node.example.com".into(), "https://home.example.org:7480".into()],
             mailboxes: vec![],
+            moved: None,
         };
         let txt = record.to_txt().unwrap();
         assert_eq!(IdentityRecord::from_txt(&txt).unwrap(), record);
@@ -141,6 +155,7 @@ mod tests {
             devices: (0..4).map(|_| DeviceKey::generate().public().encode()).collect(),
             nodes: (0..2).map(|_| DeviceKey::generate().public().encode()).collect(),
             mailboxes: (0..5).map(mailbox).collect(),
+            moved: None,
         };
         let txt = record.to_txt().unwrap();
         assert_eq!(IdentityRecord::from_txt(&txt).unwrap(), record);
@@ -156,6 +171,7 @@ mod tests {
             devices: vec![DeviceKey::generate().public().encode()],
             nodes: vec![DeviceKey::generate().public().encode()],
             mailboxes: vec![mailbox(1), mailbox(2)],
+            moved: None,
         };
         let txt = record.to_txt().unwrap();
         let old: Vec<&String> = txt.iter().filter(|s| s.starts_with("d=") || s.starts_with("n=") || *s == "v=1").collect();
@@ -183,5 +199,17 @@ mod tests {
         assert_eq!(r.devices, vec![dev]);
         assert_eq!(r.mailboxes, vec![good]);
         assert!(IdentityRecord::from_txt(&["d=x"]).is_err());
+    }
+
+    #[test]
+    fn a_moved_record_round_trips() {
+        use crate::identity::RecoveryWords;
+        use crate::key_change::KeyChange;
+        let old = RecoveryWords::generate().identity();
+        let new = RecoveryWords::generate().identity();
+        let change = KeyChange::sign(&old, &new, 5);
+        let record = IdentityRecord { moved: Some(change.to_record()), ..Default::default() };
+        let back = IdentityRecord::from_txt(&record.to_txt().unwrap()).unwrap();
+        assert_eq!(KeyChange::from_record(&old.id(), back.moved.as_deref().unwrap()).unwrap(), change);
     }
 }
