@@ -66,6 +66,8 @@ impl Node {
             disk_used,
             disk_free: disk_free(&self.config().data_dir),
             name: self.name().await?,
+            gifs: self.has_gifs(),
+            gifs_for_friends: self.has_gifs() && self.shares_gifs(),
             started_at: Some(self.started_at()),
         })
     }
