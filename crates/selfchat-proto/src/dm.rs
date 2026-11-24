@@ -18,6 +18,10 @@
 //!    [`Request::Mls`], in order, to every other member device.
 //!
 //! Application messages decrypt to an [`AppMessage`].
+//!
+//! Voice calls ring over this protocol ([`Request::Ring`],
+//! [`Request::CallEnd`]); the call itself runs on its own connection, see
+//! [`crate::call`].
 
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use serde::{Deserialize, Serialize};
@@ -85,6 +89,47 @@ pub enum Request {
     /// for their devices that are offline: mailboxes never read what an
     /// envelope carries.
     Own { from: DeviceCert, sealed: String },
+    /// From 0.20: "I'm calling you" in a direct chat. Sent straight to each
+    /// of the friend's devices and never stored or relayed. Each device that
+    /// answers [`Response::Ok`] rings until the caller sends
+    /// [`Self::CallEnd`], or for at most [`RING_SECS`] plus a little. To
+    /// answer, a device connects to the caller with [`crate::call::ALPN`].
+    /// A device already in a call answers [`Response::Error`]; older apps
+    /// can't read it and answer with an error too.
+    Ring { from: DeviceCert, chat: String, call: String },
+    /// From 0.20: a call that hasn't started yet is over: the caller gave up
+    /// or another device answered (to devices that were ringing), or the
+    /// person declined (to the caller). A call that has started ends by
+    /// closing its connection instead.
+    CallEnd { from: DeviceCert, call: String, reason: CallEndReason },
+}
+
+/// Why a call ended before it started, in [`Request::CallEnd`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CallEndReason {
+    /// The caller hung up, or nobody answered in time.
+    Cancelled,
+    /// Another device of the person being called answered.
+    Answered,
+    /// The person being called declined.
+    Declined,
+}
+
+/// How long a call rings before the caller gives up, in seconds.
+pub const RING_SECS: u64 = 45;
+
+/// How a call went, in [`AppMessage::Call`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub enum CallOutcome {
+    /// Nobody answered (or the caller hung up first).
+    Missed,
+    /// The person being called declined.
+    Declined,
+    /// They talked, for [`AppMessage::Call`]'s `duration_ms`.
+    Answered,
 }
 
 impl Request {
@@ -97,7 +142,9 @@ impl Request {
             | Self::Mls { from, .. }
             | Self::Typing { from, .. }
             | Self::Blob { from, .. }
-            | Self::Own { from, .. } => from,
+            | Self::Own { from, .. }
+            | Self::Ring { from, .. }
+            | Self::CallEnd { from, .. } => from,
         }
     }
 }
@@ -289,6 +336,19 @@ pub enum AppMessage {
     /// people who know the sender can say so. Sent in a direct chat, and
     /// again before it expires.
     Vouch { at: i64, sig: String },
+    /// From 0.20: a voice call in this chat is over. Sent by the caller once
+    /// it ends, so every device of both people shows it in the chat,
+    /// including a missed call on devices that were off. `id` is chosen by
+    /// the caller like a message's. Older apps read it as [`Self::Unknown`].
+    #[serde(rename_all = "camelCase")]
+    Call {
+        id: String,
+        sent_at: i64,
+        outcome: CallOutcome,
+        /// How long they talked, for [`CallOutcome::Answered`].
+        #[serde(default, skip_serializing_if = "is_zero")]
+        duration_ms: u64,
+    },
     /// A kind of message from a newer app. Ignored, so new kinds never
     /// break older apps.
     #[serde(other)]
@@ -422,6 +482,10 @@ pub struct CustomStatus {
     /// it's changed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until: Option<i64>,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 pub fn encode_bytes(bytes: &[u8]) -> String {
@@ -702,6 +766,7 @@ mod delete_tests {
             r#"{"t":"mailboxOffer","id":"o1","mailbox":"node","keep":{"days":7}}"#
         );
     }
+
 }
 
 #[cfg(test)]
@@ -714,5 +779,32 @@ mod group_tests {
         let info: ChatInfo = serde_json::from_str(old).unwrap();
         assert!(info.owner.is_none() && info.grants.is_empty());
         assert_eq!(serde_json::to_string(&info).unwrap(), old);
+    }
+
+}
+
+#[cfg(test)]
+mod call_tests {
+    use super::*;
+    use crate::identity::{DeviceKey, RecoveryWords};
+
+    #[test]
+    fn calls_are_tagged_and_round_trip() {
+        let cert = RecoveryWords::generate().identity().certify(&DeviceKey::generate(), 1);
+        let ring = Request::Ring { from: cert.clone(), chat: "c".into(), call: "k".into() };
+        let json = serde_json::to_string(&ring).unwrap();
+        assert!(json.contains(r#""type":"ring""#) && json.contains(r#""call":"k""#));
+        assert_eq!(serde_json::from_str::<Request>(&json).unwrap(), ring);
+        let end = Request::CallEnd { from: cert, call: "k".into(), reason: CallEndReason::Declined };
+        let json = serde_json::to_string(&end).unwrap();
+        assert!(json.contains(r#""type":"callEnd""#) && json.contains(r#""reason":"declined""#));
+        assert_eq!(serde_json::from_str::<Request>(&json).unwrap(), end);
+
+        let m = AppMessage::Call { id: "1".into(), sent_at: 5, outcome: CallOutcome::Missed, duration_ms: 0 };
+        assert_eq!(serde_json::to_string(&m).unwrap(), r#"{"t":"call","id":"1","sentAt":5,"outcome":"missed"}"#);
+        let m = AppMessage::Call { id: "2".into(), sent_at: 5, outcome: CallOutcome::Answered, duration_ms: 61_000 };
+        let json = serde_json::to_string(&m).unwrap();
+        assert!(json.contains(r#""durationMs":61000"#));
+        assert_eq!(serde_json::from_str::<AppMessage>(&json).unwrap(), m);
     }
 }
