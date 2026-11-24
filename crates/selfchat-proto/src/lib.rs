@@ -7,6 +7,7 @@
 //! - linking a new device to an account with a short code ([`link`])
 //! - identity records published to the Mainline DHT ([`record`])
 //! - friend recovery ([`recovery`]) and replacing recovery words ([`key_change`])
+//! - friends of friends: vouches a friend request can carry ([`vouch`])
 //! - envelopes that carry MLS ciphertext to a mailbox ([`envelope`]), by
 //!   opaque inbox ([`inbox`]) and padded to fixed sizes ([`padding`])
 //! - mailboxes: allow-lists, limits, offers and owner commands ([`mailbox`])
@@ -38,6 +39,7 @@ pub mod pairing;
 pub mod record;
 pub mod recovery;
 pub mod setup;
+pub mod vouch;
 
 pub use error::{Error, Result};
 

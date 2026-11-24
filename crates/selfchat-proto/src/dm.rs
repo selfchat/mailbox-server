@@ -284,6 +284,11 @@ pub enum AppMessage {
     /// ([`crate::key_change`]). Sent in every chat, before the sender's
     /// devices update their certificates in it.
     KeyChange { change: crate::key_change::KeyChange },
+    /// From 0.19: "You're my friend", signed by the sender for the friend
+    /// they send it to ([`crate::vouch`]), so the friend's requests to
+    /// people who know the sender can say so. Sent in a direct chat, and
+    /// again before it expires.
+    Vouch { at: i64, sig: String },
     /// A kind of message from a newer app. Ignored, so new kinds never
     /// break older apps.
     #[serde(other)]
