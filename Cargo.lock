@@ -4488,7 +4488,7 @@ checksum = "2ab42ca02749e120097e328d91d415325bdf43b1c72c4c8badf37375fe40a813"
 
 [[package]]
 name = "selfchat-community"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "selfchat-proto",
  "serde",
@@ -4496,7 +4496,7 @@ dependencies = [
 
 [[package]]
 name = "selfchat-node"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -4530,11 +4530,12 @@ dependencies = [
 
 [[package]]
 name = "selfchat-proto"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "base64 0.22.1",
  "bip39",
  "blake3",
+ "chacha20poly1305",
  "ed25519-dalek 2.2.0",
  "hex",
  "hkdf 0.12.4",
@@ -4545,12 +4546,13 @@ dependencies = [
  "specta",
  "specta-typescript",
  "thiserror 2.0.21",
+ "x25519-dalek",
  "zeroize",
 ]
 
 [[package]]
 name = "selfchat-push-relay"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "axum",
  "clap",
@@ -4563,7 +4565,7 @@ dependencies = [
 
 [[package]]
 name = "selfchat-server"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "age",
  "anyhow",

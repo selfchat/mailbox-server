@@ -50,6 +50,19 @@ impl RecoveryWords {
             .map_err(|_| Error::InvalidRecoveryWords)
     }
 
+    /// The 32 bytes of entropy the words encode. Friend recovery splits
+    /// these ([`crate::recovery`]).
+    pub fn entropy(&self) -> Zeroizing<[u8; 32]> {
+        let mut out = Zeroizing::new([0u8; 32]);
+        out.copy_from_slice(&Zeroizing::new(self.0.to_entropy()));
+        out
+    }
+
+    /// The words for 32 bytes of entropy: the reverse of [`Self::entropy`].
+    pub fn from_entropy(entropy: &[u8; 32]) -> Self {
+        Self(Mnemonic::from_entropy_in(Language::English, entropy).expect("32 bytes of entropy is a valid 24-word mnemonic"))
+    }
+
     pub fn words(&self) -> Vec<String> {
         self.phrase().split(' ').map(String::from).collect()
     }
@@ -234,6 +247,13 @@ mod tests {
         let typed = words.words().join("  ").to_uppercase();
         let again = RecoveryWords::parse(&typed).unwrap();
         assert_eq!(words.identity().id(), again.identity().id());
+    }
+
+    #[test]
+    fn entropy_round_trips_to_the_same_words() {
+        let words = RecoveryWords::generate();
+        let again = RecoveryWords::from_entropy(&words.entropy());
+        assert_eq!(*words.phrase(), *again.phrase());
     }
 
     #[test]

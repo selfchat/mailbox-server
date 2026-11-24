@@ -140,6 +140,15 @@ pub enum NodeRequest {
     GifSearchFor { key: String, query: String, page: u32 },
     /// [`NodeRequest::GifGet`] for such a friend.
     GifGetFor { key: String, id: String, preview: bool, offset: u64 },
+
+    // From 0.18 ---------------------------------------------------------------
+    /// The owner replaced their recovery words: from now on the node's
+    /// owner is `change.new` ([`crate::key_change`]). The node checks both
+    /// signatures and that `change.old` is its owner, moves the owner's
+    /// devices, key packages and backups to the new key, and refuses the
+    /// old key from then on. Answered with [`NodeResponse::Ok`]; sending it
+    /// again is harmless.
+    KeyChange { change: crate::key_change::KeyChange },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
