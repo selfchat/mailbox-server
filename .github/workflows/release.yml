@@ -14,10 +14,12 @@ permissions:
   contents: write
   packages: write
 
+# Jobs run on the machine CI uses (the CI_RUNNER repository variable), so
+# releases don't depend on GitHub-hosted minutes; GitHub's runner if unset.
 jobs:
   api-types:
     name: Publish @selfchat/server-api
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
     env:
       TAG: ${{ inputs.tag || github.ref_name }}
     steps:
@@ -40,9 +42,11 @@ jobs:
   release:
     name: GitHub release
     if: github.event_name == 'push'
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      # A self-hosted runner may not have gh; GitHub's machines do.
+      - run: command -v gh >/dev/null || (sudo -E apt-get update && sudo -E apt-get install -y gh)
       - run: gh release create "$GITHUB_REF_NAME" --generate-notes --title "selfchat-server $GITHUB_REF_NAME"
         env:
           GH_TOKEN: ${{ github.token }}
@@ -60,7 +64,7 @@ jobs:
   public:
     name: Publish to selfchat/server-releases
     if: github.event_name == 'push'
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
     steps:
       - name: Push the server tag to selfchat/server-releases
         env:
@@ -69,6 +73,8 @@ jobs:
           set -euo pipefail
           tag="server-$GITHUB_REF_NAME"
           key="$RUNNER_TEMP/server-releases-key"
+          # Gone even if a later line fails: the runner may be a machine of ours.
+          trap 'rm -f "$key"' EXIT
           printf '%s\n' "$DEPLOY_KEY" > "$key"
           chmod 600 "$key"
           ssh-keyscan github.com > "$RUNNER_TEMP/known_hosts" 2>/dev/null
