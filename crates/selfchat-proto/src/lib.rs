@@ -6,6 +6,7 @@
 //! - device-to-device messaging over iroh, with MLS ([`dm`])
 //! - linking a new device to an account with a short code ([`link`])
 //! - identity records published to the Mainline DHT ([`record`])
+//! - friend recovery ([`recovery`])
 //! - envelopes that carry MLS ciphertext to a mailbox ([`envelope`]), by
 //!   opaque inbox ([`inbox`]) and padded to fixed sizes ([`padding`])
 //! - mailboxes: allow-lists, limits, offers and owner commands ([`mailbox`])
@@ -34,6 +35,7 @@ pub mod node;
 pub mod padding;
 pub mod pairing;
 pub mod record;
+pub mod recovery;
 pub mod setup;
 
 pub use error::{Error, Result};

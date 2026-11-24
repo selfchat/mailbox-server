@@ -271,6 +271,15 @@ pub enum AppMessage {
     /// "I've stopped holding your mail there" (from the mailbox's owner) or
     /// "Stop holding my mail there" (from the person it held mail for).
     MailboxStop { mailbox: String },
+    /// From 0.18: "Keep this piece of my recovery words for me", sent in a
+    /// direct chat ([`crate::recovery`]). The friend keeps the newest set
+    /// from each person and never shows it as a message. The sender's own
+    /// devices note which friends hold a share.
+    RecoveryShare { share: crate::recovery::Share },
+    /// From 0.18: "Delete the share of mine you hold from this set": the
+    /// sender split their words again without you, or turned friend
+    /// recovery off.
+    RecoveryDrop { set: String },
     /// A kind of message from a newer app. Ignored, so new kinds never
     /// break older apps.
     #[serde(other)]
