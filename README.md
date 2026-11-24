@@ -85,3 +85,10 @@ Protocol changes land here first. The app pins `selfchat-proto` by Git tag
 
 Releasing a protocol version: bump `version` in `Cargo.toml`, tag `vX.Y.Z`
 and push the tag. CI publishes `@selfchat/server-api` to GitHub Packages.
+
+## Licence
+
+selfchat is free software under the [GNU Affero General Public License v3.0
+or later](LICENSE). You may use, study, change and share it. If you share a
+changed version, or run one for other people to use (a mailbox server, a
+community server), you have to publish your changes under the same licence.

@@ -95,3 +95,8 @@ merge a path dependency.
   ("downloads in the background; click Restart to update").
 - Keep secrets out of repositories: signing keys and deploy keys live in
   GitHub secrets.
+
+## Licence
+
+selfchat is licensed under the [AGPL-3.0-or-later](LICENSE). By sending a
+pull request you agree that your contribution is licensed the same way.
