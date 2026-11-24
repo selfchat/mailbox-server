@@ -8,6 +8,9 @@ services:
     image: ghcr.io/selfchat/server:latest
     container_name: selfchat-mailbox
     restart: unless-stopped
+    environment:
+      # GIF search: put SELFCHAT_KLIPY_KEY=... in a .env file next to this one.
+      SELFCHAT_KLIPY_KEY: ${SELFCHAT_KLIPY_KEY:-}
     volumes:
       - selfchat-data:/var/lib/selfchat
       - selfchat-key:/etc/selfchat # storage and backup keys: back these up

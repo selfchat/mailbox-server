@@ -126,6 +126,7 @@ impl Node {
             OwnerCommand::FileRecipients { id, devices } => self.set_file_recipients(id, *devices).await,
             OwnerCommand::DropFile { id } => self.drop_file(id).await,
             OwnerCommand::SetName { name } => self.set_name(name.as_deref()).await,
+            OwnerCommand::ShareGifs { on } => self.set_share_gifs(*on).await,
         }
     }
 
@@ -191,7 +192,7 @@ impl Node {
 
     // Collecting -----------------------------------------------------------------
 
-    fn held_slot(&self, key: &str) -> Result<String> {
+    pub(crate) fn held_slot(&self, key: &str) -> Result<String> {
         let key = InboxKey::decode(key).ok_or(NodeError::NotHeld)?;
         Ok(self.inbox_slot(&key.id()))
     }
