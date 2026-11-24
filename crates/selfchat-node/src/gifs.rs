@@ -38,7 +38,10 @@ struct Found {
     full: String,
 }
 
-pub(crate) struct Gifs {
+/// A KLIPY client: searches and fetches GIFs, remembering what it found.
+/// The node uses one for its owner and friends; an app can use one to
+/// search directly, when its user chooses that.
+pub struct Gifs {
     service: GifService,
     http: reqwest::Client,
     /// One id for the whole node, so the service can't tell people apart.
@@ -48,7 +51,7 @@ pub(crate) struct Gifs {
 }
 
 impl Gifs {
-    pub(crate) fn new(service: GifService) -> Self {
+    pub fn new(service: GifService) -> Self {
         let http = reqwest::Client::builder()
             .user_agent("selfchat-server")
             .timeout(std::time::Duration::from_secs(20))
@@ -65,7 +68,7 @@ impl Gifs {
     }
 
     /// GIFs for `query` (trending when empty), and the next page if any.
-    pub(crate) async fn search(&self, query: &str, page: u32) -> Result<(Vec<Gif>, Option<u32>)> {
+    pub async fn search(&self, query: &str, page: u32) -> Result<(Vec<Gif>, Option<u32>)> {
         let query: String = query.trim().chars().take(MAX_QUERY).collect();
         let page = page.max(1);
         let base = format!("https://api.klipy.com/api/v1/{}/gifs", self.service.klipy_key);
@@ -106,7 +109,7 @@ impl Gifs {
     }
 
     /// Part of a GIF from the searches, from `offset`, and its whole size.
-    pub(crate) async fn part(&self, id: &str, preview: bool, offset: u64, max: usize) -> Result<(Vec<u8>, u64)> {
+    pub async fn part(&self, id: &str, preview: bool, offset: u64, max: usize) -> Result<(Vec<u8>, u64)> {
         let url = {
             let f = self.found.lock().unwrap_or_else(|p| p.into_inner());
             let found = f.0.get(id).ok_or(NodeError::NotFound)?;

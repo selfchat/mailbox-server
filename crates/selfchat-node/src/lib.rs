@@ -16,7 +16,7 @@ pub mod iroh_api;
 
 pub mod files;
 #[cfg(feature = "gifs")]
-mod gifs;
+pub mod gifs;
 #[cfg(feature = "gifs")]
 pub use gifs::GifService;
 mod legacy;
@@ -44,6 +44,8 @@ use vault::Vault;
 
 pub(crate) const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 const META_VAULT_CHECK: &str = "vault_check";
+/// Set when the owner shares GIF search with friends.
+const META_SHARE_GIFS: &str = "share_gifs";
 
 #[derive(Debug, thiserror::Error)]
 pub enum NodeError {
@@ -194,6 +196,8 @@ struct Inner {
     started_at: i64,
     #[cfg(feature = "gifs")]
     gifs: Option<gifs::Gifs>,
+    /// The owner lets friends search GIFs through this node.
+    share_gifs: std::sync::atomic::AtomicBool,
 }
 
 fn valid_hash(hash: &str) -> bool {
@@ -229,8 +233,11 @@ impl Node {
                 started_at: now_ms(),
                 #[cfg(feature = "gifs")]
                 gifs,
+                share_gifs: Default::default(),
             }),
         };
+        let share = node.meta(META_SHARE_GIFS).await?.is_some();
+        node.inner.share_gifs.store(share, std::sync::atomic::Ordering::Relaxed);
         match node.meta(META_VAULT_CHECK).await? {
             Some(check) if check != node.vault().check_value() => return Err(NodeError::WrongKey),
             Some(_) => {}
@@ -250,11 +257,78 @@ impl Node {
     /// with a GIF service.
     pub fn features(&self) -> Vec<String> {
         let mut f: Vec<String> = FEATURES.iter().map(|f| f.to_string()).collect();
-        #[cfg(feature = "gifs")]
-        if self.inner.gifs.is_some() {
+        if self.has_gifs() {
             f.push("gifs".into());
+            if self.shares_gifs() {
+                f.push("gifsForFriends".into());
+            }
         }
         f
+    }
+
+    /// The node is set up with a GIF service.
+    pub fn has_gifs(&self) -> bool {
+        #[cfg(feature = "gifs")]
+        return self.inner.gifs.is_some();
+        #[cfg(not(feature = "gifs"))]
+        false
+    }
+
+    /// The owner lets friends search GIFs through this node.
+    pub fn shares_gifs(&self) -> bool {
+        self.inner.share_gifs.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Turns sharing GIF search with friends on or off (an owner command).
+    pub(crate) async fn set_share_gifs(&self, on: bool) -> Result<()> {
+        if on {
+            self.set_meta(META_SHARE_GIFS, "1").await?;
+        } else {
+            sqlx::query("DELETE FROM node_meta WHERE key = ?").bind(META_SHARE_GIFS).execute(self.db()).await?;
+        }
+        self.inner.share_gifs.store(on, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// Checks a friend may search GIFs here: the owner shares it, this node
+    /// holds mail for the inbox `key` collects, and they're within the
+    /// limit.
+    async fn friend_gifs_allowed(&self, key: &str) -> Result<()> {
+        if !self.shares_gifs() || !self.has_gifs() {
+            return Err(NodeError::NotAllowed);
+        }
+        let slot = self.held_slot(key)?;
+        if self.inbox_rule(&slot).await?.is_none() {
+            return Err(NodeError::NotHeld);
+        }
+        self.allow(limits::Action::FriendGifs, &slot)
+    }
+
+    /// [`Node::gif_search`] for a friend this node holds mail for.
+    pub async fn gif_search_for(&self, key: &str, query: &str, page: u32) -> Result<(Vec<selfchat_proto::node::Gif>, Option<u32>)> {
+        self.friend_gifs_allowed(key).await?;
+        #[cfg(feature = "gifs")]
+        if let Some(g) = &self.inner.gifs {
+            return g.search(query, page).await;
+        }
+        let _ = (query, page);
+        Err(NodeError::Unsupported)
+    }
+
+    /// [`Node::gif_part`] for a friend this node holds mail for.
+    pub async fn gif_part_for(&self, key: &str, id: &str, preview: bool, offset: u64, max: usize) -> Result<(Vec<u8>, u64)> {
+        // Parts after the first don't count against the limit.
+        if offset == 0 {
+            self.friend_gifs_allowed(key).await?;
+        } else if !self.shares_gifs() {
+            return Err(NodeError::NotAllowed);
+        }
+        #[cfg(feature = "gifs")]
+        if let Some(g) = &self.inner.gifs {
+            return g.part(id, preview, offset, max).await;
+        }
+        let _ = (id, preview, offset, max);
+        Err(NodeError::Unsupported)
     }
 
     // GIFs -------------------------------------------------------------------

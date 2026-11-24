@@ -369,6 +369,14 @@ pub async fn handle(node: &Node, remote: &str, req: NodeRequest) -> NodeResponse
                 let (data, total) = node.gif_part(&cert, &id, preview, offset, node::PART_BYTES).await?;
                 NodeResponse::Part { data: selfchat_proto::dm::encode_bytes(&data), total, updated_at: None }
             }
+            NodeRequest::GifSearchFor { key, query, page } => {
+                let (gifs, next) = node.gif_search_for(&key, &query, page).await?;
+                NodeResponse::Gifs { gifs, next }
+            }
+            NodeRequest::GifGetFor { key, id, preview, offset } => {
+                let (data, total) = node.gif_part_for(&key, &id, preview, offset, node::PART_BYTES).await?;
+                NodeResponse::Part { data: selfchat_proto::dm::encode_bytes(&data), total, updated_at: None }
+            }
             NodeRequest::SyncBackup { identity, at, offset } => {
                 let (data, info) = node.sync_backup_part(remote, &identity, at, offset, node::PART_BYTES).await?;
                 NodeResponse::Part {
