@@ -196,4 +196,11 @@ Set `SELFCHAT_KLIPY_KEY` to a KLIPY app key (from https://partner.klipy.com)
 to offer GIF search to your devices. Searches and the GIFs themselves go
 through the server, so KLIPY sees the server's address and one id for the
 whole server, never who is searching or who they chat with. Only your own
-devices can search. Without a key, the app's GIF button stays hidden.
+devices can search. Without a key, the app shows the GIF button greyed out and explains what it needs.
+
+**Sharing GIF search with friends.** In the app, under Settings › Mailbox ›
+your server, you can let the friends this server holds mail for search GIFs
+through it too. They prove it with the inbox key they already use to collect
+their mail; the server learns nothing more about them, and KLIPY sees only the
+server. Each friend can make up to 120 GIF requests a minute. It's off until
+you turn it on.

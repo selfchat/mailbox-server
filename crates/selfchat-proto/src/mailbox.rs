@@ -144,6 +144,10 @@ pub enum OwnerCommand {
     /// devices, such as "Home server". At most [`MAX_NAME_CHARS`]; `None`
     /// clears it. Kept by this node only, not copied to siblings.
     SetName { name: Option<String> },
+    /// From 0.17: let the friends this mailbox holds mail for search GIFs
+    /// through it ([`crate::node::NodeRequest::GifSearchFor`]), with the
+    /// owner's GIF service. Off until the owner turns it on.
+    ShareGifs { on: bool },
 }
 
 /// Longest [`OwnerCommand::SetName`], in characters.

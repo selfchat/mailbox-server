@@ -41,7 +41,8 @@
 //! ([`crate::mailbox::OwnerCommand::SetName`], and `name` and `startedAt`
 //! in [`crate::api::NodeStatus`]) and `"setup"` (started with a
 //! [`crate::setup::SetupToken`]); from 0.16 `"gifs"` (GIF search, when the
-//! node is set up with a GIF service).
+//! node is set up with a GIF service); from 0.17 `"gifsForFriends"` (the
+//! friends it holds mail for may search GIFs through it too).
 
 use serde::{Deserialize, Serialize};
 
@@ -129,6 +130,16 @@ pub enum NodeRequest {
     /// `preview` for the picker, or the whole GIF to send. Answered with
     /// [`NodeResponse::Part`].
     GifGet { cert: DeviceCert, id: String, preview: bool, offset: u64 },
+
+    // From 0.17 ---------------------------------------------------------------
+    /// [`NodeRequest::GifSearch`] for a friend this mailbox holds mail for,
+    /// when its owner shares GIF search
+    /// ([`crate::mailbox::OwnerCommand::ShareGifs`]). The friend proves
+    /// it with the inbox key it collects mail with; the mailbox learns
+    /// nothing more about them.
+    GifSearchFor { key: String, query: String, page: u32 },
+    /// [`NodeRequest::GifGet`] for such a friend.
+    GifGetFor { key: String, id: String, preview: bool, offset: u64 },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
