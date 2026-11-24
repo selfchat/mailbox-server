@@ -4,6 +4,7 @@
 //! - what first contact from a non-friend carries: invite token and proof of work ([`first_contact`])
 //! - signed HTTP requests from a device ([`auth`])
 //! - device-to-device messaging over iroh, with MLS ([`dm`])
+//! - voice calls between two devices ([`call`])
 //! - linking a new device to an account with a short code ([`link`])
 //! - identity records published to the Mainline DHT ([`record`])
 //! - friend recovery ([`recovery`]) and replacing recovery words ([`key_change`])
@@ -20,6 +21,7 @@
 
 pub mod api;
 pub mod auth;
+pub mod call;
 pub mod code;
 pub mod dm;
 pub mod envelope;

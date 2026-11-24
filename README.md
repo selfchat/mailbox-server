@@ -13,6 +13,7 @@ Everyday messaging are done (v0.11.0); calls come next, in Phase 4.
 | --- | --- |
 | `selfchat-proto`: identity and device keys, friend links, signed requests, envelopes, pairing links, signed event log, API types | Done |
 | `selfchat-proto::dm`: device-to-device messaging over iroh (ALPN `selfchat/dm/1`), MLS ciphersuite, key packages, Welcome, app messages | Done (v0.1.0) |
+| `selfchat-proto::call`: voice calls between two devices (ALPN `selfchat/call/1`): ringing over `dm`, Opus audio as datagrams, call records in chats | Done (v0.16.0) |
 | `selfchat-proto::record`: identity records on the Mainline DHT (an identity's devices and personal nodes) | Done (v0.1.0) |
 | Pairing with the app by one-time code and QR | Done |
 | Mailbox: anyone deposits, paired devices fetch and acknowledge; deleted once every device has it, or after 30 days; per-person quota | Done |
