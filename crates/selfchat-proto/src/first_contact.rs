@@ -39,6 +39,11 @@ pub struct FirstContact {
     pub invite: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work: Option<ProofOfWork>,
+    /// From 0.19: vouches from the sender's friends, as hints only the
+    /// recipient can match to friends of theirs ([`crate::vouch`]). At most
+    /// [`crate::vouch::MAX_VOUCHES`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub vouches: Vec<crate::vouch::Hinted>,
 }
 
 /// A solved puzzle: `nonce` makes the hash of (sender, recipient, `at`,
