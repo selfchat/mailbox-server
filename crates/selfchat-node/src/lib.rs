@@ -400,10 +400,48 @@ impl Node {
         Ok(cert.identity.clone())
     }
 
+    /// The owner replaced their recovery words: `change.old`'s place goes
+    /// to `change.new`. Their devices and mail move with it. Backups and
+    /// key packages made under the old key are deleted: the backups open
+    /// only with the old words, which someone else may have seen, and the
+    /// key packages carry the old certificates. The old key is no longer
+    /// an owner, so it's refused from then on. Sending it again is harmless.
+    pub async fn key_change(&self, change: &selfchat_proto::key_change::KeyChange) -> Result<()> {
+        if !change.verify() {
+            return Err(NodeError::BadCert);
+        }
+        let old = self.owner_tag(&change.old);
+        let new = self.owner_tag(&change.new);
+        if !self.is_owner(&change.old).await? {
+            // Already moved, or never ours.
+            return if self.is_owner(&change.new).await? { Ok(()) } else { Err(NodeError::NotPaired) };
+        }
+        let backups = self.backups_of(&old).await?;
+        let mut tx = self.db().begin().await?;
+        sqlx::query("INSERT OR IGNORE INTO owners (tag, identity, added_at) SELECT ?, ?, added_at FROM owners WHERE tag = ?")
+            .bind(&new)
+            .bind(self.vault().seal_str(&change.new))
+            .bind(&old)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("DELETE FROM key_packages WHERE owner = ?").bind(&old).execute(&mut *tx).await?;
+        sqlx::query("DELETE FROM backups WHERE owner = ?").bind(&old).execute(&mut *tx).await?;
+        sqlx::query("UPDATE devices SET owner = ? WHERE owner = ?").bind(&new).bind(&old).execute(&mut *tx).await?;
+        sqlx::query("UPDATE mail SET slot = ? WHERE slot = ?").bind(&new).bind(&old).execute(&mut *tx).await?;
+        sqlx::query("UPDATE blobs SET owner = ? WHERE owner = ?").bind(&new).bind(&old).execute(&mut *tx).await?;
+        sqlx::query("DELETE FROM owners WHERE tag = ?").bind(&old).execute(&mut *tx).await?;
+        tx.commit().await?;
+        for b in backups {
+            remove_if_exists(&self.backup_path(&old, b.updated_at)).await?;
+        }
+        tracing::info!("the owner moved to a new key");
+        Ok(())
+    }
+
     async fn upsert_device(&self, conn: &mut sqlx::SqliteConnection, cert: &DeviceCert, now: i64) -> Result<()> {
         sqlx::query(
             "INSERT INTO devices (tag, owner, cert, first_seen, last_seen) VALUES (?, ?, ?, ?, ?)
-             ON CONFLICT(tag) DO UPDATE SET last_seen = excluded.last_seen",
+             ON CONFLICT(tag) DO UPDATE SET last_seen = excluded.last_seen, owner = excluded.owner, cert = excluded.cert",
         )
         .bind(self.device_tag(&cert.device))
         .bind(self.owner_tag(&cert.identity))

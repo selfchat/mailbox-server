@@ -263,6 +263,11 @@ pub async fn handle(node: &Node, remote: &str, req: NodeRequest) -> NodeResponse
                 check_cert(&cert, remote)?;
                 NodeResponse::Paired { owner: node.pair(&code, &cert).await? }
             }
+            NodeRequest::KeyChange { change } => {
+                node.allow(Action::Pair, remote)?;
+                node.key_change(&change).await?;
+                NodeResponse::Ok
+            }
             NodeRequest::Deposit { envelope } => {
                 node.allow(Action::Deposit, remote)?;
                 node.deposit_from(&envelope, Some(remote)).await?;

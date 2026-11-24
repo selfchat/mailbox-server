@@ -280,6 +280,10 @@ pub enum AppMessage {
     /// sender split their words again without you, or turned friend
     /// recovery off.
     RecoveryDrop { set: String },
+    /// From 0.18: the sender's account moved to a new identity key
+    /// ([`crate::key_change`]). Sent in every chat, before the sender's
+    /// devices update their certificates in it.
+    KeyChange { change: crate::key_change::KeyChange },
     /// A kind of message from a newer app. Ignored, so new kinds never
     /// break older apps.
     #[serde(other)]
