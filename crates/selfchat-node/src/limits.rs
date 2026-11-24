@@ -15,6 +15,8 @@ pub enum Action {
     Deposit,
     ClaimKeyPackages,
     Pair,
+    /// A friend's GIF search (or GIF) through this mailbox.
+    FriendGifs,
 }
 
 /// Requests per minute each sender may make, by action. Zero turns a
@@ -24,11 +26,13 @@ pub struct RateLimits {
     pub deposits_per_minute: u32,
     pub claims_per_minute: u32,
     pub pair_attempts_per_minute: u32,
+    /// GIF searches and GIFs per minute for each friend's inbox.
+    pub friend_gifs_per_minute: u32,
 }
 
 impl Default for RateLimits {
     fn default() -> Self {
-        Self { deposits_per_minute: 120, claims_per_minute: 30, pair_attempts_per_minute: 10 }
+        Self { deposits_per_minute: 120, claims_per_minute: 30, pair_attempts_per_minute: 10, friend_gifs_per_minute: 120 }
     }
 }
 
@@ -38,6 +42,7 @@ impl RateLimits {
             Action::Deposit => self.deposits_per_minute,
             Action::ClaimKeyPackages => self.claims_per_minute,
             Action::Pair => self.pair_attempts_per_minute,
+            Action::FriendGifs => self.friend_gifs_per_minute,
         }
     }
 }
@@ -96,7 +101,7 @@ mod tests {
 
     #[test]
     fn bursts_then_refills() {
-        let l = Limiter::new(RateLimits { deposits_per_minute: 60, claims_per_minute: 0, pair_attempts_per_minute: 5 });
+        let l = Limiter::new(RateLimits { deposits_per_minute: 60, claims_per_minute: 0, pair_attempts_per_minute: 5, friend_gifs_per_minute: 0 });
         let t = Instant::now();
         let allowed = (0..100).filter(|_| l.allow_at(Action::Deposit, "a", t)).count();
         assert_eq!(allowed, 30, "half a minute's worth at once");
