@@ -256,12 +256,17 @@ pub async fn handle(node: &Node, remote: &str, req: NodeRequest) -> NodeResponse
                 protocol: selfchat_proto::PROTOCOL_VERSION,
                 version: env!("CARGO_PKG_VERSION").into(),
                 paired: node.is_paired().await?,
-                features: crate::FEATURES.iter().map(|f| f.to_string()).collect(),
+                features: node.features(),
             },
             NodeRequest::Pair { code, cert } => {
                 node.allow(Action::Pair, remote)?;
                 check_cert(&cert, remote)?;
                 NodeResponse::Paired { owner: node.pair(&code, &cert).await? }
+            }
+            NodeRequest::KeyChange { change } => {
+                node.allow(Action::Pair, remote)?;
+                node.key_change(&change).await?;
+                NodeResponse::Ok
             }
             NodeRequest::Deposit { envelope } => {
                 node.allow(Action::Deposit, remote)?;
@@ -358,6 +363,24 @@ pub async fn handle(node: &Node, remote: &str, req: NodeRequest) -> NodeResponse
             NodeRequest::SyncPull { after, limit } => {
                 let (changes, next, more) = node.sync_changes(remote, after, limit).await?;
                 NodeResponse::Sync { changes, next, more }
+            }
+            NodeRequest::GifSearch { cert, query, page } => {
+                check_cert(&cert, remote)?;
+                let (gifs, next) = node.gif_search(&cert, &query, page).await?;
+                NodeResponse::Gifs { gifs, next }
+            }
+            NodeRequest::GifGet { cert, id, preview, offset } => {
+                check_cert(&cert, remote)?;
+                let (data, total) = node.gif_part(&cert, &id, preview, offset, node::PART_BYTES).await?;
+                NodeResponse::Part { data: selfchat_proto::dm::encode_bytes(&data), total, updated_at: None }
+            }
+            NodeRequest::GifSearchFor { key, query, page } => {
+                let (gifs, next) = node.gif_search_for(&key, &query, page).await?;
+                NodeResponse::Gifs { gifs, next }
+            }
+            NodeRequest::GifGetFor { key, id, preview, offset } => {
+                let (data, total) = node.gif_part_for(&key, &id, preview, offset, node::PART_BYTES).await?;
+                NodeResponse::Part { data: selfchat_proto::dm::encode_bytes(&data), total, updated_at: None }
             }
             NodeRequest::SyncBackup { identity, at, offset } => {
                 let (data, info) = node.sync_backup_part(remote, &identity, at, offset, node::PART_BYTES).await?;

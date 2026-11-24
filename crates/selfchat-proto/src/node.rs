@@ -40,7 +40,9 @@
 //! `"status"`, `"backups"` (several kept), `"sync"`; from 0.12 `"name"`
 //! ([`crate::mailbox::OwnerCommand::SetName`], and `name` and `startedAt`
 //! in [`crate::api::NodeStatus`]) and `"setup"` (started with a
-//! [`crate::setup::SetupToken`]).
+//! [`crate::setup::SetupToken`]); from 0.16 `"gifs"` (GIF search, when the
+//! node is set up with a GIF service); from 0.17 `"gifsForFriends"` (the
+//! friends it holds mail for may search GIFs through it too).
 
 use serde::{Deserialize, Serialize};
 
@@ -116,6 +118,37 @@ pub enum NodeRequest {
     SyncPull { after: u64, limit: u32 },
     /// From a sibling node: part of one of the owner's backups.
     SyncBackup { identity: String, at: i64, offset: u64 },
+
+    // From 0.16 ---------------------------------------------------------------
+    /// GIFs matching `query`, or trending ones when it's empty, from the
+    /// GIF service the node is set up with. The node asks for the owner,
+    /// so the service sees the node, never the person. Only the owner's
+    /// devices may ask. Answered with [`NodeResponse::Gifs`]; `page` comes
+    /// from the last answer's `next`.
+    GifSearch { cert: DeviceCert, query: String, page: u32 },
+    /// Part of one GIF from the last searches, from `offset`: the small
+    /// `preview` for the picker, or the whole GIF to send. Answered with
+    /// [`NodeResponse::Part`].
+    GifGet { cert: DeviceCert, id: String, preview: bool, offset: u64 },
+
+    // From 0.17 ---------------------------------------------------------------
+    /// [`NodeRequest::GifSearch`] for a friend this mailbox holds mail for,
+    /// when its owner shares GIF search
+    /// ([`crate::mailbox::OwnerCommand::ShareGifs`]). The friend proves
+    /// it with the inbox key it collects mail with; the mailbox learns
+    /// nothing more about them.
+    GifSearchFor { key: String, query: String, page: u32 },
+    /// [`NodeRequest::GifGet`] for such a friend.
+    GifGetFor { key: String, id: String, preview: bool, offset: u64 },
+
+    // From 0.18 ---------------------------------------------------------------
+    /// The owner replaced their recovery words: from now on the node's
+    /// owner is `change.new` ([`crate::key_change`]). The node checks both
+    /// signatures and that `change.old` is its owner, moves the owner's
+    /// devices, key packages and backups to the new key, and refuses the
+    /// old key from then on. Answered with [`NodeResponse::Ok`]; sending it
+    /// again is harmless.
+    KeyChange { change: crate::key_change::KeyChange },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -153,6 +186,21 @@ pub enum NodeResponse {
     Backups { backups: Vec<BackupInfo> },
     /// Changes in order. Ask again from `next` while `more` is true.
     Sync { changes: Vec<SyncChange>, next: u64, more: bool },
+    /// GIFs found; ask for page `next` for more.
+    Gifs { gifs: Vec<Gif>, next: Option<u32> },
+}
+
+/// A GIF found by [`NodeRequest::GifSearch`]. Sizes are in pixels; fetch it
+/// with [`NodeRequest::GifGet`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct Gif {
+    pub id: String,
+    /// What it shows, for screen readers and the file name.
+    pub title: String,
+    pub width: u32,
+    pub height: u32,
 }
 
 /// Why a request failed, in [`NodeResponse::Error`].

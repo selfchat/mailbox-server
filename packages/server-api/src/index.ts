@@ -89,7 +89,7 @@ export type ErrorCode =
 
 export type Event = { 
 /**
- * The space key, base64url. A space is its key, not a server.
+ * The community key, base64url. A community is its key, not a server.
  */
 space: string; 
 /**
@@ -261,7 +261,16 @@ name?: string | null;
 /**
  * From 0.12: when the node started, in milliseconds since the epoch.
  */
-startedAt?: number | null }
+startedAt?: number | null; 
+/**
+ * From 0.17: the node is set up with a GIF service.
+ */
+gifs: boolean; 
+/**
+ * From 0.17: friends it holds mail for may search GIFs through it
+ * ([`crate::mailbox::OwnerCommand::ShareGifs`]).
+ */
+gifsForFriends: boolean }
 
 /**
  * A change only the mailbox's owner may make. Sent as a [`SignedCommand`].
@@ -302,7 +311,13 @@ export type OwnerCommand =
  * devices, such as "Home server". At most [`MAX_NAME_CHARS`]; `None`
  * clears it. Kept by this node only, not copied to siblings.
  */
-{ type: "setName"; name: string | null }
+{ type: "setName"; name: string | null } | 
+/**
+ * From 0.17: let the friends this mailbox holds mail for search GIFs
+ * through it ([`crate::node::NodeRequest::GifSearchFor`]), with the
+ * owner's GIF service. Off until the owner turns it on.
+ */
+{ type: "shareGifs"; on: boolean }
 
 export type PairRequest = { code: string; cert: DeviceCert }
 

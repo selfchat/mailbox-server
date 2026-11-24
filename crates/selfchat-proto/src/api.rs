@@ -148,6 +148,13 @@ pub struct NodeStatus {
     /// From 0.12: when the node started, in milliseconds since the epoch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_at: Option<i64>,
+    /// From 0.17: the node is set up with a GIF service.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gifs: bool,
+    /// From 0.17: friends it holds mail for may search GIFs through it
+    /// ([`crate::mailbox::OwnerCommand::ShareGifs`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gifs_for_friends: bool,
 }
 
 /// `POST /v1/inbox/fetch`: mail for the inbox this key collects. Over HTTP

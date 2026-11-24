@@ -47,6 +47,7 @@ impl From<NodeError> for ApiError {
             NodeError::Full => StatusCode::INSUFFICIENT_STORAGE,
             NodeError::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             NodeError::Unsupported => StatusCode::NOT_IMPLEMENTED,
+            NodeError::GifService => StatusCode::BAD_GATEWAY,
             NodeError::HashMismatch | NodeError::BadName | NodeError::Proto(_) | NodeError::BadUpload(_) => StatusCode::BAD_REQUEST,
             NodeError::Db(_) | NodeError::Migrate(_) | NodeError::Io(_) | NodeError::WrongKey | NodeError::Sealed => {
                 tracing::error!(error = %e, "request failed");
@@ -149,7 +150,7 @@ async fn well_known(State(node): State<Node>) -> ApiResult<Json<WellKnown>> {
         min_protocol: selfchat_proto::MIN_PROTOCOL_VERSION,
         server_version: VERSION.into(),
         modes: vec![Mode::PersonalNode],
-        features: crate::FEATURES.iter().map(|f| f.to_string()).collect(),
+        features: node.features(),
         paired: node.is_paired().await?,
     }))
 }

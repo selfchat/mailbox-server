@@ -144,3 +144,29 @@ async fn limits_keep_for_and_when_full() {
     assert_eq!(node.mailbox_status_local().await.unwrap().bytes, 0);
     assert_eq!(node.inbox_rules().await.unwrap().len(), 2, "clear keeps holding");
 }
+
+#[tokio::test]
+async fn friends_search_gifs_only_when_the_owner_shares_and_holds_their_mail() {
+    let (_dir, node, alice, node_id) = setup().await;
+    let bob = bob_inbox(&node_id);
+    node.owner_command(&signed(&alice, &node_id, hold(&bob.id()), 0)).await.unwrap();
+
+    // Not shared: refused.
+    assert!(!node.shares_gifs());
+    assert!(matches!(node.gif_search_for(&bob.encode(), "cats", 1).await, Err(NodeError::NotAllowed)));
+
+    node.owner_command(&signed(&alice, &node_id, OwnerCommand::ShareGifs { on: true }, 1)).await.unwrap();
+    assert!(node.shares_gifs());
+    // This node has no GIF service, so it still can't, and doesn't say it can.
+    assert!(matches!(node.gif_search_for(&bob.encode(), "cats", 1).await, Err(NodeError::NotAllowed)));
+    assert!(!node.features().iter().any(|f| f == "gifsForFriends"));
+    let status = node.status(&alice.cert).await.unwrap();
+    assert!(!status.gifs && !status.gifs_for_friends);
+
+    // Someone whose mail it doesn't hold is refused even once it's shared.
+    let stranger = bob_inbox(&node_id);
+    assert!(node.gif_search_for(&stranger.encode(), "cats", 1).await.is_err());
+
+    node.owner_command(&signed(&alice, &node_id, OwnerCommand::ShareGifs { on: false }, 2)).await.unwrap();
+    assert!(!node.shares_gifs());
+}

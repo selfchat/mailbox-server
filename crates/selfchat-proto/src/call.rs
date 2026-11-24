@@ -1,4 +1,4 @@
-//! Voice calls between two devices, from 0.16.
+//! Voice calls between two devices, from 0.20.
 //!
 //! 1. The caller sends [`Request::Ring`](crate::dm::Request::Ring) to each of
 //!    the friend's devices over [`crate::dm`].

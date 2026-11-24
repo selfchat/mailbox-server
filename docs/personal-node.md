@@ -188,3 +188,29 @@ Every setting has a default. Flags and environment variables:
 | `--storage-key` | `SELFCHAT_STORAGE_KEY` | read from the key file |
 | `--backup-key-file` | `SELFCHAT_BACKUP_KEY_FILE` | `/etc/selfchat/backup.age` |
 | `--backup-dir` | `SELFCHAT_BACKUP_DIR` | `/var/lib/selfchat-backups` |
+| `--klipy-key` | `SELFCHAT_KLIPY_KEY` | none: no GIF search |
+
+### GIF search
+
+Set `SELFCHAT_KLIPY_KEY` to a KLIPY app key (from https://partner.klipy.com)
+to offer GIF search to your devices. Searches and the GIFs themselves go
+through the server, so KLIPY sees the server's address and one id for the
+whole server, never who is searching or who they chat with. Only your own
+devices can search. Without a key, the app shows the GIF button greyed out and explains what it needs.
+
+Where to put the key:
+
+- **Installed with the installer** (Raspberry Pi, VPS):
+  `echo 'SELFCHAT_KLIPY_KEY=your-key' | sudo tee -a /etc/selfchat/selfchat.env`,
+  then `sudo systemctl restart selfchat`.
+- **Docker Compose:** put `SELFCHAT_KLIPY_KEY=your-key` in a `.env` file next
+  to `docker-compose.yml`, then `docker compose up -d`.
+- **A NAS:** add the environment variable `SELFCHAT_KLIPY_KEY` to the
+  container in its settings, then restart it.
+
+**Sharing GIF search with friends.** In the app, under Settings › Mailbox ›
+your server, you can let the friends this server holds mail for search GIFs
+through it too. They prove it with the inbox key they already use to collect
+their mail; the server learns nothing more about them, and KLIPY sees only the
+server. Each friend can make up to 120 GIF requests a minute. It's off until
+you turn it on.

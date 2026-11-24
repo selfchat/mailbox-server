@@ -1,6 +1,6 @@
 ---
 name: naming
-description: The one word selfchat uses for each thing, in both selfchat/client and selfchat/server - app text, docs, code, command output, logs, issues, pull requests and release notes. Use before naming or describing anything - a setting, a screen, a type, a function, a command, an env var, a doc - and when a word in the project looks inconsistent (mailbox, mailbox server, personal node, built-in mailbox, friend code, device code, pairing link, setup command, direct chat, group, space, room, relay, status, presence, username, account, identity).
+description: The one word selfchat uses for each thing, in both selfchat/client and selfchat/server - app text, docs, code, command output, logs, issues, pull requests and release notes. Use before naming or describing anything - a setting, a screen, a type, a function, a command, an env var, a doc - and when a word in the project looks inconsistent (mailbox, mailbox server, personal node, built-in mailbox, friend code, device code, pairing link, setup command, direct chat, group, community, room, relay, status, presence, username, account, identity).
 ---
 
 # Naming standard
@@ -53,10 +53,18 @@ request as the code that needs it.
 | **friend** | Someone you added, who accepted. | `Contact` with `friend: true` | contact (on screen), buddy, connection |
 | **friend request** | Asking someone to be your friend, until they accept, decline or block. | `request` | invite, message request, connection request |
 | **block** | Nothing from them reaches you; they can't add or message you. | `blocked` | ban, mute (mute is for chats) |
+| **friends of friends** | Someone who shares a friend with you. Their friend request says **who you both know**. | `vouch`, `friends_of_friends` | mutual friends, connections, network |
 | **ignore** | Quieter than block: their messages fold away and don't notify (#94). | `ignored` | hide, mute |
 | **recovery words** | The 24 words that get your account back. | `RecoveryWords`, `words` | recovery phrase, seed, seed phrase, mnemonic, backup words |
 | **safety code** | The short code two friends compare to check it's really them. | `safety_code` | safety number, fingerprint, verification code |
 | **identity key** | The key that proves messages come from your account. Shown only under "Show details". | `IdentityId`, `identity` | public key, account key, user id |
+| **replace your recovery words** | Making new words, and with them a new identity key, if someone else may have seen the old ones. Friends and chats stay; the old words stop working. | `replace_recovery_words`, `KeyChange`, `key_change` | rotate, reset words, regenerate, change your key (on screen) |
+| **friend recovery** | Friends you choose each keep a **piece** of your recovery words; enough of them together can help you back in. | `recovery`, `FriendRecovery` | social recovery, guardians, trusted contacts |
+| **piece** | One friend's part of your recovery words, in friend recovery. It opens nothing on its own. | `Share` | share (on screen), shard, fragment, key part |
+| **help link** | What a new device shows so friends can send it their pieces (`selfchat://help/…`). | `HelpRequest` | recovery link, invite |
+| **help code** | The short code a friend compares with you, in person or on a call, before helping. | `HelpRequest::code` | safety code (that's between two friends), PIN, verification code |
+| **app lock** | Your PIN, or the computer's own unlock, to open selfchat on this device. | `AppLock`, `lock` | passcode, screen lock, password |
+| **the computer's own unlock** | What unlocks the app lock instead of the PIN, by its own name: **Windows Hello**, **Touch ID**, **your Mac's password**, **your computer's password** (Linux). | `system_unlock`, `hello` (old field) | biometrics, system auth |
 | **status** | What you choose: **Online**, **Away**, **Do not disturb**, **Invisible**. Also what friends see. | `UserStatus` (what you choose), `Presence` (what friends see) | presence (on screen), availability, state |
 
 ## Devices
@@ -77,7 +85,11 @@ request as the code that needs it.
 | **friend link** | The link anyone can use to send you a friend request. | `FriendLink` | invite link, profile link, contact link |
 | **friend code** | The short code you show someone in person so they can add you. | `FriendCode` | invite code, add code, PIN |
 | **Reset my link** | Making old friend links stop working (#90). | `reset_friend_link` | revoke, rotate (on screen) |
-| **invite** | Only for groups and spaces: asking someone to join one. | `invite` | (never for friends; that's a friend request) |
+| **invite token** | The secret in a friend link (`t=`) that a first request sends back. Docs and code only. | `invite`, `invite_token` | link code, key (for this) |
+| **Slow down bots** | The Privacy setting that makes a stranger's first request carry a proof of work. "Proof of work" in docs and code only. | `require_first_contact_work`, `ProofOfWork` | captcha, PoW (on screen), anti-spam |
+| **invite** | Only for groups and communities: asking someone to join one. | `invite` | (never for friends; that's a friend request) |
+| **group invite** | A group someone who isn't your friend added you to, waiting on the Friends page until you **join**, **decline** or **block**. | `invited_by`, `accept_invite`, `decline_invite` | group request, pending group |
+| **Privacy** | The settings page for who can reach you without being your friend: **Friend requests** (Everyone, People in your groups, Nobody), **Messages from anyone**, **Group invites from anyone**. | `PrivacySettings`, `RequestsFrom`, `messages_from_anyone`, `invites_from_anyone` | permissions, DM settings, safety settings |
 
 ## Chats
 
@@ -86,7 +98,7 @@ request as the code that needs it.
 | **chat** | Any conversation. | `chat`, `Chat*` | conversation, thread (we don't have threads) |
 | **direct chat** | A chat between you and one friend. | `direct`, `direct_chat_id`, `ChatKind::Direct` | DM (on screen), private chat, 1:1 |
 | **group** | A chat with several friends, end-to-end encrypted, no server. | `group`, `ChatKind::Group` | group chat, group DM, channel, room |
-| **Direct messages** | The home screen tab that lists your direct chats and groups. The only place the words "direct messages" appear. | `/direct` route | DMs, Inbox, Chats |
+| **Direct messages** | The home tab in the title bar, which lists your direct chats and groups; and, in its chat list, the section and filter for direct chats. Nowhere else. | `/direct` route, `people` filter | DMs, Inbox, Chats, People |
 | **message** | One thing sent in a chat: text, files, or both. | `Message` | post, chat (for one message) |
 | **file** | Anything attached to a message, pictures included. | `attachment`, `blob` (stored bytes) | attachment (on screen), media, upload |
 | **reaction**, **reply**, **forward**, **pin**, **edit** | What you can do to a message. | same words | react-to, quote, share (for forward) |
@@ -99,7 +111,7 @@ request as the code that needs it.
 ## Calls
 
 Voice calls between you and one friend, in a direct chat. Groups and
-spaces have voice rooms instead.
+communities have voice rooms instead.
 
 | Write | Means | Code | Never |
 |---|---|---|---|
@@ -108,18 +120,19 @@ spaces have voice rooms instead.
 | **answer**, **decline** | Taking a call, or saying no to it. | `answer_call`, `decline_call` | accept, pick up, reject |
 | **hang up** | Ending a call, or giving up while it rings. | `hang_up` | end call, leave, disconnect |
 | **missed call** | A call nobody answered. It shows in the chat for both people. | `CallOutcome::Missed` | unanswered call |
-| **Turn off microphone**, **Turn on microphone** | Stopping your voice reaching the call, and letting it through again. | `microphone` | mute and unmute (mute is for chats) |
-| **microphone**, **speaker** | The devices a call uses: the microphone you talk into, and where you hear the call (built-in speakers, headphones or Bluetooth). Picked under **Microphone and speaker** in the call bar; **Same as the system** follows the computer's own choice. | `microphone`, `speaker`, `CallDevices` | input, output, audio device, mic |
+| **Mute microphone**, **Unmute microphone** | Stopping your voice reaching the call, and letting it through again. Only ever with "microphone": **mute** on its own is for chats. | `microphone` | turn off microphone, mic off, silence |
+| **Turn off sound**, **Turn on sound** | Hearing nothing from a call; your microphone turns off too, and comes back as it was when you turn sound on. Unmuting the microphone turns sound back on. | `deafened`, `set_deafened` | deafen, undeafen, mute speaker |
+| **microphone**, **speaker** | The devices a call uses: the microphone you talk into, and where you hear the call (built-in speakers, headphones or Bluetooth). Picked under **Microphone and speaker** (the arrow next to the microphone button); **Same as the system** follows the computer's own choice. | `microphone`, `speaker`, `CallDevices` | input, output, audio device, mic |
 | **Call details** | The numbers behind a call, for the curious: how it's connected, round trip, jitter, packet loss, sending and receiving rates, levels and codec. Opened from the call bar. | `CallStats`, `call_stats` | stats for nerds, diagnostics, debug info, statistics (on screen) |
 
-## Spaces (community servers)
+## Communities (community servers)
 
 | Write | Means | Code | Never |
 |---|---|---|---|
-| **community server** | selfchat-server running spaces for a group of people. | `selfchat-community`, `community` | guild, instance, homeserver, hub |
-| **space** | A community on a community server: its rooms, members and roles. | `Space` | server (for a space), guild, workspace, community (for one space) |
-| **room** | A place to talk inside a space. **Voice room** for voice. | `Room` | channel, chat (for a room) |
-| **role**, **member**, **moderator**, **owner** | People and permissions in a space. Moderators can also delete messages in a group. | same words | admin (use owner or moderator), mod |
+| **community server** | selfchat-server running communities. | `selfchat-community`, `community_server` | guild, instance, homeserver, hub |
+| **community** | A place for a group of people on a community server: its rooms, members and roles. One server can run several. | `Community` | space, server (for a community), guild, workspace, hub |
+| **room** | A place to talk inside a community. **Voice room** for voice. | `Room` | channel, chat (for a room) |
+| **role**, **member**, **moderator**, **owner** | People and permissions in a community. Moderators can also delete messages in a group. | same words | admin (use owner or moderator), mod |
 
 ## Mailboxes
 
@@ -180,7 +193,7 @@ hold your messages if they offer and you accept.
 | Write | When | Never |
 |---|---|---|
 | **Add** | Putting something on your account or a list: a friend, a device, a mailbox server. | Register, Connect |
-| **New group**, **Create a space** | Making a group or a space. | Start a group, Make a group |
+| **New group**, **Create a community** | Making a group or a community. | Start a group, Make a group |
 | **Remove** | Taking it off the list. Nothing is destroyed. | Delete, Unlink, Unpair |
 | **Delete** | Destroying data for good: messages, files, backups. | Remove, Erase, Purge |
 | **Forget** | Only for a mailbox forgetting one of your devices. | Unpair |
@@ -211,6 +224,7 @@ word everywhere else, including the comment next to it.
 | `selfchat/link/1` | Connection protocol name | add a device | keep |
 | `selfchat/dm/1` | Connection protocol name | device to device | keep |
 | `NodeRequest`, `NodeResponse`, JSON tags | selfchat-proto | mailbox server | keep the JSON; rename the Rust types with a `pub type` alias for the old name |
+| `space` | JSON field of signed events (`selfchat/event/v1`) | community | keep the JSON and the signed text; the Rust field is `community` |
 | `selfchat-node` crate | selfchat/server | mailbox server | rename to `selfchat-mailbox` in one server pull request; the app follows when it next pins the tag |
 | `--mode personal-node`, `SELFCHAT_MODE=personal-node` | selfchat-server | `mailbox` | accept both; show `mailbox` in help and docs |
 | `unpair` (CLI) | selfchat-server | `forget` | add `forget`, keep `unpair` working |

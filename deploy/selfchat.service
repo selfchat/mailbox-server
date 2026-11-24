@@ -10,6 +10,8 @@ Group=selfchat
 Environment=SELFCHAT_DATA_DIR=/var/lib/selfchat
 # The app's setup token, written by the installer when given one.
 EnvironmentFile=-/etc/selfchat/setup.env
+# Your own settings, such as SELFCHAT_KLIPY_KEY for GIF search.
+EnvironmentFile=-/etc/selfchat/selfchat.env
 ExecStart=/usr/local/bin/selfchat-server run
 Restart=on-failure
 RestartSec=5
