@@ -48,6 +48,8 @@ jobs:
     runs-on: ${{ fromJSON(vars.RELEASE_RUNNER || '"ubuntu-latest"') }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      # A self-hosted runner may not have gh; GitHub's machines do.
+      - run: command -v gh >/dev/null || (sudo -E apt-get update && sudo -E apt-get install -y gh)
       - run: gh release create "$GITHUB_REF_NAME" --generate-notes --title "selfchat-server $GITHUB_REF_NAME"
         env:
           GH_TOKEN: ${{ github.token }}

@@ -20,7 +20,8 @@ permissions:
 
 jobs:
   prune:
-    runs-on: ubuntu-latest
+    # Wherever releases run (it can push).
+    runs-on: ${{ fromJSON(vars.RELEASE_RUNNER || '"ubuntu-latest"') }}
     steps:
       - name: Delete stale branches
         env:
