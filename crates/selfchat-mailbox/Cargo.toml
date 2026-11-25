@@ -15,7 +15,7 @@ iroh = ["dep:iroh", "dep:iroh-mainline-address-lookup", "dep:iroh-mdns-address-l
 # Free disk space in the status. The server binary turns it on.
 disk-space = ["dep:fs4"]
 # GIF search for the owners through the mailbox. The server binary turns it on.
-gifs = ["dep:reqwest"]
+gifs = ["dep:reqwest", "dep:futures-util"]
 
 [dependencies]
 selfchat-proto.workspace = true
