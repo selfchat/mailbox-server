@@ -329,7 +329,8 @@ fn default_key_file() -> &'static str {
 /// The storage key, from `--storage-key` or the key file (made if missing).
 fn storage_key(cli: &Cli) -> Result<StorageKey> {
     if let Some(k) = &cli.storage_key {
-        if std::env::args().any(|a| a == "--storage-key" || a.starts_with("--storage-key=")) {
+        // Not from the environment, so it was typed on the command line.
+        if std::env::var_os("SELFCHAT_STORAGE_KEY").is_none() {
             eprintln!("selfchat: --storage-key shows in the list of running programs; use SELFCHAT_STORAGE_KEY or --storage-key-file instead.");
         }
         return StorageKey::decode(k).context("SELFCHAT_STORAGE_KEY isn't a storage key (32 bytes, base64url)");
