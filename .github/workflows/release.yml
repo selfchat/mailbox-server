@@ -14,13 +14,15 @@ permissions:
   contents: write
   packages: write
 
-# Jobs run on GitHub's runners only: a fresh machine each time, never the
-# one pull request checks run on (CI_RUNNER), since they hold the deploy
-# key for selfchat/server-releases and a token that writes packages.
+# Jobs never run on the machine pull request checks use (CI_RUNNER), since
+# they hold the deploy key for selfchat/server-releases and a token that
+# writes packages: GitHub's runners (a fresh machine each time), or the
+# release-only runner the RELEASE_RUNNER variable names, which must be a
+# separate machine that never runs pull request jobs.
 jobs:
   api-types:
     name: Publish @selfchat/server-api
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.RELEASE_RUNNER || '"ubuntu-latest"') }}
     env:
       TAG: ${{ inputs.tag || github.ref_name }}
     steps:
@@ -43,7 +45,7 @@ jobs:
   release:
     name: GitHub release
     if: github.event_name == 'push'
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.RELEASE_RUNNER || '"ubuntu-latest"') }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: gh release create "$GITHUB_REF_NAME" --generate-notes --title "selfchat-server $GITHUB_REF_NAME"
@@ -63,7 +65,7 @@ jobs:
   public:
     name: Publish to selfchat/server-releases
     if: github.event_name == 'push'
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.RELEASE_RUNNER || '"ubuntu-latest"') }}
     steps:
       - name: Push the server tag to selfchat/server-releases
         env:
