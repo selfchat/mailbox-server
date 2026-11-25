@@ -1,4 +1,4 @@
-//! Setting up a personal node with one command, from the app.
+//! Setting up a mailbox server with one command, from the app.
 //!
 //! Pairing with a [`crate::pairing::PairingLink`] means running `pair` on
 //! the server and getting the link back to the app. A setup token goes the
@@ -7,17 +7,17 @@
 //! 1. The app makes a [`SetupToken`] (its device's iroh id and a random
 //!    code) and shows a `docker run` or install command holding it, for the
 //!    person to paste on the server.
-//! 2. The node starts with the token (`SELFCHAT_SETUP`), keeps the code as a
+//! 2. The mailbox server starts with the token (`SELFCHAT_SETUP`), keeps the code as a
 //!    one-time pairing code, and connects to that device under [`ALPN`]. It
 //!    sends one framed [`SetupHello`], proving it knows the code, and reads
 //!    one [`SetupReply`]. It tries again every so often until the device
 //!    pairs or the token expires.
 //! 3. The device checks the proof, answers, and pairs as usual: a
-//!    [`crate::node::NodeRequest::Pair`] to the node that connected, with
+//!    [`crate::node::MailboxRequest::Pair`] to the server that connected, with
 //!    the token's code.
 //!
-//! The proof stops anyone else from posing as the person's new node: only
-//! the node that was given the token knows the code.
+//! The proof stops anyone else from posing as the person's new mailbox
+//! server: only the server that was given the token knows the code.
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
 use rand::{rngs::OsRng, RngCore};
@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::{Error, Result};
 use crate::identity::IdentityId;
 
-/// ALPN the app listens on for nodes it's setting up, version 1.
+/// ALPN the app listens on for mailbox servers it's setting up, version 1.
 pub const ALPN: &[u8] = b"selfchat/setup/1";
 
 /// How long a token works by default: a day, to allow for a slow install.
@@ -71,7 +71,7 @@ impl SetupToken {
         Ok(token)
     }
 
-    /// The pairing code the node keeps. Nodes compare codes in upper case.
+    /// The pairing code the mailbox keeps. Mailboxes compare codes in upper case.
     pub fn pairing_code(&self) -> String {
         self.code.to_ascii_uppercase()
     }
@@ -85,8 +85,8 @@ impl SetupToken {
         B64.encode(h.finalize().as_bytes())
     }
 
-    /// Whether `hello` came from a node that was given this token. The app
-    /// also checks `hello.node` is the node that connected.
+    /// Whether `hello` came from a mailbox server that was given this token. The app
+    /// also checks `hello.node` is the server that connected.
     pub fn verify(&self, hello: &SetupHello, now: i64) -> bool {
         now < self.expires && constant_eq(self.proof(&hello.node).as_bytes(), hello.proof.as_bytes())
     }
@@ -96,14 +96,14 @@ fn constant_eq(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
-/// From the node to the device that made the token.
+/// From the mailbox server to the device that made the token.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct SetupHello {
-    /// The node's iroh id, base64url. Pair with this node.
+    /// The mailbox's iroh id, base64url. Pair with this mailbox.
     pub node: String,
-    /// A relay where the node is reachable. Hint only.
+    /// A relay where the mailbox is reachable. Hint only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relay: Option<String>,
     /// [`SetupToken::proof`] for `node`.
@@ -114,10 +114,10 @@ pub struct SetupHello {
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum SetupReply {
-    /// The device will pair now. The node stops trying.
+    /// The device will pair now. The mailbox server stops trying.
     Ok,
-    /// Not this node: the proof is wrong, the token expired or was
-    /// cancelled, or the device already paired a node with it. The node
+    /// Not this server: the proof is wrong, the token expired or was
+    /// cancelled, or the device already paired a mailbox server with it. It
     /// stops trying.
     Refused,
 }

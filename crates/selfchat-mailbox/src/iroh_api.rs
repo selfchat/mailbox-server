@@ -1,8 +1,8 @@
-//! The personal node over iroh ([`selfchat_proto::node`]).
+//! The mailbox over iroh ([`selfchat_proto::node`]).
 //!
-//! The node has its own iroh key (kept in `node.key`), publishes its relay
+//! The mailbox has its own iroh key (kept in `node.key`), publishes its relay
 //! address to the Mainline DHT and answers on [`node::ALPN`]. Owners' apps
-//! and friends' apps reach it by that key, so a node behind a home router
+//! and friends' apps reach it by that key, so a mailbox behind a home router
 //! needs no domain, certificate or port forwarding.
 
 use std::sync::Arc;
@@ -14,7 +14,7 @@ use iroh_mainline_address_lookup::DhtAddressLookup;
 use iroh_mdns_address_lookup::MdnsAddressLookup;
 use selfchat_proto::dm::{decode_frame_body, encode_frame, frame_len, MAX_FRAME};
 use selfchat_proto::identity::{DeviceCert, IdentityId};
-use selfchat_proto::node::{self, NodeRequest, NodeResponse};
+use selfchat_proto::node::{self, MailboxRequest, MailboxResponse};
 use selfchat_proto::setup::{self, SetupHello, SetupReply, SetupToken};
 use tokio::task::JoinHandle;
 
@@ -22,14 +22,17 @@ use crate::limits::Action;
 use crate::setup::SetupState;
 use crate::{Node, NodeError};
 
-/// The relay the node uses, kept in node_meta for the `pair` command.
+/// The relay the mailbox uses, kept in node_meta for the `pair` command.
 pub const META_RELAY: &str = "relay";
-/// The node's iroh id, base64url, kept in node_meta for the `pair` command.
+/// The mailbox's iroh id, base64url, kept in node_meta for the `pair` command.
 pub const META_NODE_ID: &str = "node_id";
 
 #[derive(Debug, Clone)]
 pub struct IrohConfig {
     pub relays: bool,
+    /// The relay this server runs itself (see `selfchat-server --relay-hostname`):
+    /// used first, with iroh's public relays as the fallback.
+    pub own_relay: Option<iroh::RelayUrl>,
     pub dht: bool,
     pub mdns: bool,
     /// Listen only on localhost (tests).
@@ -38,11 +41,11 @@ pub struct IrohConfig {
 
 impl Default for IrohConfig {
     fn default() -> Self {
-        Self { relays: true, dht: true, mdns: true, localhost_only: false }
+        Self { relays: true, own_relay: None, dht: true, mdns: true, localhost_only: false }
     }
 }
 
-/// How often a node copies from its siblings.
+/// How often a mailbox server copies from its siblings.
 const SYNC_EVERY: Duration = Duration::from_secs(60);
 
 pub struct NodeEndpoint {
@@ -63,7 +66,22 @@ impl NodeEndpoint {
         let mut builder = Endpoint::builder(presets::Minimal)
             .secret_key(secret)
             .alpns(vec![node::ALPN.to_vec()])
-            .relay_mode(if cfg.relays { iroh::endpoint::default_relay_mode() } else { RelayMode::Disabled });
+            .relay_mode(match (&cfg.own_relay, cfg.relays) {
+                (Some(own), _) => {
+                    let map = iroh::RelayMap::empty();
+                    map.insert(own.clone(), std::sync::Arc::new(own.clone().into()));
+                    if cfg.relays {
+                        if let RelayMode::Custom(defaults) = iroh::endpoint::default_relay_mode() {
+                            for url in defaults.urls::<Vec<iroh::RelayUrl>>() {
+                                map.insert(url.clone(), std::sync::Arc::new(url.into()));
+                            }
+                        }
+                    }
+                    RelayMode::Custom(map)
+                }
+                (None, true) => iroh::endpoint::default_relay_mode(),
+                (None, false) => RelayMode::Disabled,
+            });
         if cfg.localhost_only {
             builder = builder.clear_ip_transports().bind_addr("127.0.0.1:0").map_err(|e| io(&e))?;
         }
@@ -75,11 +93,11 @@ impl NodeEndpoint {
         }
         let endpoint = builder.bind().await.map_err(|e| io(&e))?;
         node.set_meta(META_NODE_ID, &id_string(&endpoint.id())).await?;
-        tracing::info!(node_id = %id_string(&endpoint.id()), "personal node reachable over iroh");
+        tracing::info!(mailbox_id = %id_string(&endpoint.id()), "mailbox reachable over iroh");
 
         let node = Arc::new(node);
         let mut tasks = vec![tokio::spawn(accept_loop(endpoint.clone(), node.clone()))];
-        // Copy mail and backups from the owner's other nodes every minute.
+        // Copy mail and backups from the owner's other mailboxes every minute.
         let (ep, n) = (endpoint.clone(), node.clone());
         tasks.push(tokio::spawn(async move {
             loop {
@@ -87,7 +105,7 @@ impl NodeEndpoint {
                 for sibling in n.siblings().await.unwrap_or_default() {
                     let Some(id) = IdentityId::decode(&sibling).and_then(|i| EndpointId::from_bytes(&i.0).ok()) else { continue };
                     if let Err(e) = sync_with(&ep, &n, EndpointAddr::from(id)).await {
-                        tracing::debug!(error = %e, "couldn't copy from a sibling node");
+                        tracing::debug!(error = %e, "couldn't copy from a sibling mailbox");
                     }
                 }
             }
@@ -116,13 +134,13 @@ impl NodeEndpoint {
         self.endpoint.addr()
     }
 
-    /// The node's iroh endpoint, for adding address lookups.
+    /// The mailbox's iroh endpoint, for adding address lookups.
     pub fn endpoint(&self) -> &Endpoint {
         &self.endpoint
     }
 
     /// Pulls everything new from one sibling now. Returns how many changes
-    /// arrived. The node does this every minute on its own.
+    /// arrived. The mailbox does this every minute on its own.
     pub async fn sync_with(&self, sibling: EndpointAddr) -> Result<usize, NodeError> {
         sync_with(&self.endpoint, &self.node, sibling).await
     }
@@ -215,7 +233,7 @@ async fn accept_loop(endpoint: Endpoint, node: Arc<Node>) {
     }
 }
 
-/// How long a node waits between tries to reach the device setting it up.
+/// How long a mailbox server waits between tries to reach the device setting it up.
 const SETUP_RETRY: Duration = Duration::from_secs(30);
 
 async fn run_setup(endpoint: Endpoint, node: Arc<Node>, token: SetupToken) {
@@ -287,9 +305,9 @@ async fn serve(conn: Connection, node: Arc<Node>) {
         tokio::spawn(async move {
             let _permit = permit;
             let request = tokio::time::timeout(REQUEST_TIMEOUT, read_frame(&mut recv)).await.ok().flatten();
-            let response = match request.and_then(|b| decode_frame_body::<NodeRequest>(&b).ok()) {
+            let response = match request.and_then(|b| decode_frame_body::<MailboxRequest>(&b).ok()) {
                 Some(req) => handle(&node, &remote, req).await,
-                None => NodeResponse::Error { message: "Couldn't read that request.".into(), retry: false, code: None },
+                None => MailboxResponse::Error { message: "Couldn't read that request.".into(), retry: false, code: None },
             };
             if let Ok(frame) = encode_frame(&response) {
                 let _ = send.write_all(&frame).await;
@@ -308,142 +326,142 @@ fn check_cert(cert: &DeviceCert, remote: &str) -> Result<(), NodeError> {
     }
 }
 
-pub async fn handle(node: &Node, remote: &str, req: NodeRequest) -> NodeResponse {
-    let result: Result<NodeResponse, NodeError> = async {
+pub async fn handle(node: &Node, remote: &str, req: MailboxRequest) -> MailboxResponse {
+    let result: Result<MailboxResponse, NodeError> = async {
         Ok(match req {
-            NodeRequest::Info => NodeResponse::Info {
+            MailboxRequest::Info => MailboxResponse::Info {
                 protocol: selfchat_proto::PROTOCOL_VERSION,
                 version: env!("CARGO_PKG_VERSION").into(),
                 paired: node.is_paired().await?,
                 features: node.features(),
             },
-            NodeRequest::Pair { code, cert } => {
+            MailboxRequest::Pair { code, cert } => {
                 node.allow(Action::Pair, remote)?;
                 check_cert(&cert, remote)?;
-                NodeResponse::Paired { owner: node.pair(&code, &cert).await? }
+                MailboxResponse::Paired { owner: node.pair(&code, &cert).await? }
             }
-            NodeRequest::KeyChange { change } => {
+            MailboxRequest::KeyChange { change } => {
                 node.allow(Action::Pair, remote)?;
                 node.key_change(&change).await?;
-                NodeResponse::Ok
+                MailboxResponse::Ok
             }
-            NodeRequest::Deposit { envelope } => {
+            MailboxRequest::Deposit { envelope } => {
                 node.allow(Action::Deposit, remote)?;
                 node.deposit_from(&envelope, Some(remote)).await?;
-                NodeResponse::Ok
+                MailboxResponse::Ok
             }
-            NodeRequest::Fetch { cert, limit } => {
+            MailboxRequest::Fetch { cert, limit } => {
                 check_cert(&cert, remote)?;
                 node.authorize(&cert).await?;
-                NodeResponse::Mail { items: node.fetch(&cert, limit).await? }
+                MailboxResponse::Mail { items: node.fetch(&cert, limit).await? }
             }
-            NodeRequest::Ack { cert, ids } => {
+            MailboxRequest::Ack { cert, ids } => {
                 check_cert(&cert, remote)?;
                 node.authorize(&cert).await?;
                 node.ack(&cert, &ids).await?;
-                NodeResponse::Ok
+                MailboxResponse::Ok
             }
-            NodeRequest::PutKeyPackages { cert, key_packages } => {
+            MailboxRequest::PutKeyPackages { cert, key_packages } => {
                 check_cert(&cert, remote)?;
                 node.put_key_packages(&cert, &key_packages).await?;
-                NodeResponse::Ok
+                MailboxResponse::Ok
             }
-            NodeRequest::ClaimKeyPackages { identity } => {
+            MailboxRequest::ClaimKeyPackages { identity } => {
                 node.allow(Action::ClaimKeyPackages, remote)?;
                 if IdentityId::decode(&identity).is_none() {
                     return Err(NodeError::UnknownRecipient);
                 }
-                NodeResponse::KeyPackages { key_packages: node.claim_key_packages(&identity).await? }
+                MailboxResponse::KeyPackages { key_packages: node.claim_key_packages(&identity).await? }
             }
-            NodeRequest::PutBlob { cert, id, offset, data, total } => {
+            MailboxRequest::PutBlob { cert, id, offset, data, total } => {
                 check_cert(&cert, remote)?;
                 let owner = node.authorize(&cert).await?;
                 let bytes = part_bytes(&data)?;
                 node.put_blob_part(&owner, &id, offset, &bytes, total).await?;
-                NodeResponse::Ok
+                MailboxResponse::Ok
             }
-            NodeRequest::GetBlob { id, offset } => {
+            MailboxRequest::GetBlob { id, offset } => {
                 let (data, total) = node.read_blob(&id, offset, node::PART_BYTES).await?;
-                if offset + data.len() as u64 >= total {
+                if node.blob_part_served(&id, remote, offset, offset + data.len() as u64, total) {
                     node.blob_read_done(&id, remote).await?;
                 }
-                NodeResponse::Part { data: selfchat_proto::dm::encode_bytes(&data), total, updated_at: None }
+                MailboxResponse::Part { data: selfchat_proto::dm::encode_bytes(&data), total, updated_at: None }
             }
-            NodeRequest::PutBackup { cert, offset, data, total } => {
+            MailboxRequest::PutBackup { cert, offset, data, total } => {
                 check_cert(&cert, remote)?;
                 let owner = node.authorize(&cert).await?;
                 let bytes = part_bytes(&data)?;
                 node.put_backup_part(&owner, offset, &bytes, total).await?;
-                NodeResponse::Ok
+                MailboxResponse::Ok
             }
-            NodeRequest::GetBackup { cert, offset } => {
+            MailboxRequest::GetBackup { cert, offset } => {
                 check_cert(&cert, remote)?;
                 let owner = node.authorize(&cert).await?;
                 let (data, info) = node.read_backup(&owner, offset, node::PART_BYTES).await?;
-                NodeResponse::Part {
+                MailboxResponse::Part {
                     data: selfchat_proto::dm::encode_bytes(&data),
                     total: info.size,
                     updated_at: Some(info.updated_at),
                 }
             }
-            NodeRequest::FetchInbox { key, limit } => NodeResponse::Mail { items: node.fetch_inbox(&key, remote, limit).await? },
-            NodeRequest::AckInbox { key, ids } => {
+            MailboxRequest::FetchInbox { key, limit } => MailboxResponse::Mail { items: node.fetch_inbox(&key, remote, limit).await? },
+            MailboxRequest::AckInbox { key, ids } => {
                 node.ack_inbox(&key, remote, &ids).await?;
-                NodeResponse::Ok
+                MailboxResponse::Ok
             }
-            NodeRequest::Owner { command } => {
+            MailboxRequest::Owner { command } => {
                 check_cert(&command.cert, remote)?;
                 node.owner_command(&command).await?;
-                NodeResponse::Ok
+                MailboxResponse::Ok
             }
-            NodeRequest::ListBackups { cert } => {
+            MailboxRequest::ListBackups { cert } => {
                 check_cert(&cert, remote)?;
                 let owner = node.authorize(&cert).await?;
-                NodeResponse::Backups { backups: node.list_backups(&owner).await? }
+                MailboxResponse::Backups { backups: node.list_backups(&owner).await? }
             }
-            NodeRequest::GetBackupAt { cert, at, offset } => {
+            MailboxRequest::GetBackupAt { cert, at, offset } => {
                 check_cert(&cert, remote)?;
                 let owner = node.authorize(&cert).await?;
                 let (data, info) = node.read_backup_at(&owner, at, offset, node::PART_BYTES).await?;
-                NodeResponse::Part {
+                MailboxResponse::Part {
                     data: selfchat_proto::dm::encode_bytes(&data),
                     total: info.size,
                     updated_at: Some(info.updated_at),
                 }
             }
-            NodeRequest::Status { cert } => {
+            MailboxRequest::Status { cert } => {
                 check_cert(&cert, remote)?;
-                NodeResponse::Status { status: node.status(&cert).await? }
+                MailboxResponse::Status { status: node.status(&cert).await? }
             }
-            NodeRequest::MailboxStatus { cert } => {
+            MailboxRequest::MailboxStatus { cert } => {
                 check_cert(&cert, remote)?;
-                NodeResponse::MailboxStatus { status: node.mailbox_status(&cert).await? }
+                MailboxResponse::MailboxStatus { status: node.mailbox_status(&cert).await? }
             }
-            NodeRequest::SyncPull { after, limit } => {
+            MailboxRequest::SyncPull { after, limit } => {
                 let (changes, next, more) = node.sync_changes(remote, after, limit).await?;
-                NodeResponse::Sync { changes, next, more }
+                MailboxResponse::Sync { changes, next, more }
             }
-            NodeRequest::GifSearch { cert, query, page } => {
+            MailboxRequest::GifSearch { cert, query, page } => {
                 check_cert(&cert, remote)?;
                 let (gifs, next) = node.gif_search(&cert, &query, page).await?;
-                NodeResponse::Gifs { gifs, next }
+                MailboxResponse::Gifs { gifs, next }
             }
-            NodeRequest::GifGet { cert, id, preview, offset } => {
+            MailboxRequest::GifGet { cert, id, preview, offset } => {
                 check_cert(&cert, remote)?;
                 let (data, total) = node.gif_part(&cert, &id, preview, offset, node::PART_BYTES).await?;
-                NodeResponse::Part { data: selfchat_proto::dm::encode_bytes(&data), total, updated_at: None }
+                MailboxResponse::Part { data: selfchat_proto::dm::encode_bytes(&data), total, updated_at: None }
             }
-            NodeRequest::GifSearchFor { key, query, page } => {
+            MailboxRequest::GifSearchFor { key, query, page } => {
                 let (gifs, next) = node.gif_search_for(&key, &query, page).await?;
-                NodeResponse::Gifs { gifs, next }
+                MailboxResponse::Gifs { gifs, next }
             }
-            NodeRequest::GifGetFor { key, id, preview, offset } => {
+            MailboxRequest::GifGetFor { key, id, preview, offset } => {
                 let (data, total) = node.gif_part_for(&key, &id, preview, offset, node::PART_BYTES).await?;
-                NodeResponse::Part { data: selfchat_proto::dm::encode_bytes(&data), total, updated_at: None }
+                MailboxResponse::Part { data: selfchat_proto::dm::encode_bytes(&data), total, updated_at: None }
             }
-            NodeRequest::SyncBackup { identity, at, offset } => {
+            MailboxRequest::SyncBackup { identity, at, offset } => {
                 let (data, info) = node.sync_backup_part(remote, &identity, at, offset, node::PART_BYTES).await?;
-                NodeResponse::Part {
+                MailboxResponse::Part {
                     data: selfchat_proto::dm::encode_bytes(&data),
                     total: info.size,
                     updated_at: Some(info.updated_at),
@@ -455,9 +473,9 @@ pub async fn handle(node: &Node, remote: &str, req: NodeRequest) -> NodeResponse
     result.unwrap_or_else(|e| {
         let retry = matches!(e, NodeError::Db(_) | NodeError::Io(_) | NodeError::Full);
         if retry {
-            tracing::warn!(error = %e, "node request failed");
+            tracing::warn!(error = %e, "mailbox request failed");
         }
-        NodeResponse::Error { message: e.to_string(), retry, code: e.code() }
+        MailboxResponse::Error { message: e.to_string(), retry, code: e.code() }
     })
 }
 
@@ -470,8 +488,8 @@ fn part_bytes(data: &str) -> Result<Vec<u8>, NodeError> {
     Ok(bytes)
 }
 
-/// One request to another node, answered with one response.
-async fn ask(endpoint: &Endpoint, to: EndpointAddr, req: &NodeRequest) -> Result<NodeResponse, NodeError> {
+/// One request to another mailbox, answered with one response.
+async fn ask(endpoint: &Endpoint, to: EndpointAddr, req: &MailboxRequest) -> Result<MailboxResponse, NodeError> {
     let io = |e: &dyn std::fmt::Display| NodeError::Io(std::io::Error::other(e.to_string()));
     let conn = endpoint.connect(to, node::ALPN).await.map_err(|e| io(&e))?;
     let (mut send, mut recv) = conn.open_bi().await.map_err(|e| io(&e))?;
@@ -486,9 +504,9 @@ async fn sync_with(endpoint: &Endpoint, node: &Node, sibling: EndpointAddr) -> R
     let mut after = node.sync_cursor(&name).await?;
     let mut count = 0;
     loop {
-        let (changes, next, more) = match ask(endpoint, sibling.clone(), &NodeRequest::SyncPull { after, limit: 200 }).await? {
-            NodeResponse::Sync { changes, next, more } => (changes, next, more),
-            NodeResponse::Error { message, .. } => return Err(NodeError::Io(std::io::Error::other(message))),
+        let (changes, next, more) = match ask(endpoint, sibling.clone(), &MailboxRequest::SyncPull { after, limit: 200 }).await? {
+            MailboxResponse::Sync { changes, next, more } => (changes, next, more),
+            MailboxResponse::Error { message, .. } => return Err(NodeError::Io(std::io::Error::other(message))),
             _ => return Err(NodeError::Unsupported),
         };
         count += changes.len();
@@ -498,9 +516,9 @@ async fn sync_with(endpoint: &Endpoint, node: &Node, sibling: EndpointAddr) -> R
             node.backup_acceptable(&wanted.info)?;
             let mut bytes = Vec::new();
             while (bytes.len() as u64) < wanted.info.size {
-                let req = NodeRequest::SyncBackup { identity: wanted.identity.clone(), at: wanted.info.updated_at, offset: bytes.len() as u64 };
+                let req = MailboxRequest::SyncBackup { identity: wanted.identity.clone(), at: wanted.info.updated_at, offset: bytes.len() as u64 };
                 match ask(endpoint, sibling.clone(), &req).await? {
-                    NodeResponse::Part { data, .. } if !data.is_empty() => bytes.extend(selfchat_proto::dm::decode_bytes(&data)?),
+                    MailboxResponse::Part { data, .. } if !data.is_empty() => bytes.extend(selfchat_proto::dm::decode_bytes(&data)?),
                     _ => break,
                 }
                 if bytes.len() as u64 > wanted.info.size {

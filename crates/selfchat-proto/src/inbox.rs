@@ -1,7 +1,7 @@
 //! Opaque inboxes: what a deposit names instead of an identity.
 //!
 //! A person has one inbox on each mailbox that holds their mail (their own
-//! nodes, their built-in mailbox, friends' mailboxes they accepted). Every
+//! mailbox servers, their built-in mailbox, friends' mailboxes they accepted). Every
 //! one of their devices derives the same inbox from the recovery words and
 //! the mailbox's id, without asking the others, and no two mailboxes see
 //! the same inbox, so mailboxes can't match up whose mail they hold:

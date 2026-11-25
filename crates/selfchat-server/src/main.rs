@@ -1,12 +1,12 @@
-//! selfchat-server: one binary for personal nodes and community servers.
+//! selfchat-server: one binary for mailbox servers and community servers.
 //!
 //! ```text
-//! selfchat-server run                 start (personal node mode for now)
-//! selfchat-server pair                show a QR code to pair the app
+//! selfchat-server run                 start (a mailbox server for now)
+//! selfchat-server pair                show a pairing link and QR code for the app
 //! selfchat-server init-key            make the storage key file
-//! selfchat-server mailbox show        who this server holds mail for
+//! selfchat-server mailbox show        who this mailbox holds mail for
 //! selfchat-server status              devices, mail waiting, disk
-//! selfchat-server unpair <device>     forget a device
+//! selfchat-server forget <device>     forget a device
 //! selfchat-server backup now|list|test-restore|restore
 //! selfchat-server migrate --to postgres
 //! ```
@@ -24,14 +24,14 @@ use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
 use qrcode::render::unicode::Dense1x2;
 use qrcode::QrCode;
-use selfchat_node::iroh_api::{IrohConfig, NodeEndpoint};
-use selfchat_node::{now_ms, GifService, Node, NodeConfig, StorageKey};
+use selfchat_mailbox::iroh_api::{IrohConfig, NodeEndpoint};
+use selfchat_mailbox::{now_ms, GifService, Node, NodeConfig, StorageKey};
 use selfchat_proto::pairing::PairingLink;
 use selfchat_proto::setup::SetupToken;
 use tower_http::trace::TraceLayer;
 
 #[derive(Parser)]
-#[command(version, about = "selfchat personal node and community server")]
+#[command(version, about = "selfchat mailbox server and community server")]
 struct Cli {
     /// Where the server keeps its data.
     #[arg(long, global = true, env = "SELFCHAT_DATA_DIR", default_value = default_data_dir())]
@@ -47,7 +47,7 @@ struct Cli {
     #[arg(long, global = true, env = "SELFCHAT_STORAGE_KEY_FILE", default_value = default_key_file())]
     storage_key_file: PathBuf,
 
-    /// Settings file (TOML). Read if it's there; see docs/personal-node.md.
+    /// Settings file (TOML). Read if it's there; see docs/mailbox-server.md.
     #[arg(long, global = true, env = "SELFCHAT_CONFIG")]
     config: Option<PathBuf>,
 
@@ -68,7 +68,7 @@ struct Cli {
 enum Command {
     /// Start the server.
     Run(RunArgs),
-    /// Make a one-time pairing code and show it as a QR code for the app.
+    /// Make a one-time pairing link and show it, with a QR code, for the app.
     Pair(PairArgs),
     /// Make the storage key file if there isn't one yet, and say where it is.
     InitKey,
@@ -76,11 +76,13 @@ enum Command {
     Status,
     /// Forget a device: it can't collect mail or backups until it pairs
     /// again. Give its id, or the start of it shown by `status`.
-    Unpair { device: String },
+    // `unpair` is its old name, which keeps working.
+    #[command(alias = "unpair")]
+    Forget { device: String },
     /// Back up the whole server, list backups, or check one restores.
     #[command(subcommand)]
     Backup(BackupCommand),
-    /// Who this server holds mail for, limits and keep-for.
+    /// Who this mailbox holds mail for, limits and keep-for.
     #[command(subcommand)]
     Mailbox(mailbox::MailboxCommand),
     /// Move a community server to another database.
@@ -118,10 +120,11 @@ struct RunArgs {
     #[arg(long, env = "SELFCHAT_LISTEN", default_value = "0.0.0.0:7480")]
     listen: SocketAddr,
 
-    #[arg(long, value_enum, env = "SELFCHAT_MODE", default_value = "personal-node")]
+    /// What to run.
+    #[arg(long, value_enum, env = "SELFCHAT_MODE", default_value = "mailbox")]
     mode: RunMode,
 
-    /// Largest file the node keeps, in megabytes.
+    /// Largest file the mailbox keeps, in megabytes.
     #[arg(long, env = "SELFCHAT_MAX_FILE_MB", default_value_t = 2048)]
     max_file_mb: u64,
 
@@ -129,9 +132,9 @@ struct RunArgs {
     #[arg(long, env = "SELFCHAT_NO_IROH")]
     no_iroh: bool,
 
-    /// A setup token from the app (Settings › Mailbox › Add a server
-    /// that's always on). The node connects to that device and pairs with
-    /// it, with no `pair` step.
+    /// The setup token in the app's setup command (Settings › Mailbox ›
+    /// Add a mailbox server). The mailbox server connects to that device and
+    /// pairs with it, with no `pair` step.
     #[arg(long, env = "SELFCHAT_SETUP", hide_env_values = true)]
     setup: Option<String>,
 
@@ -139,20 +142,78 @@ struct RunArgs {
     /// through this server, so KLIPY never sees who's searching.
     #[arg(long, env = "SELFCHAT_KLIPY_KEY", hide_env_values = true)]
     klipy_key: Option<String>,
+
+    /// Also run a relay, under this hostname (it must point at this
+    /// server): your apps, and friends reaching you, connect through it
+    /// when they can't connect directly, instead of iroh's public relays.
+    /// Needs ports 80 and 443 open; the certificate comes from Let's
+    /// Encrypt. No domain? `<your-ip-with-dashes>.sslip.io` works.
+    #[arg(long, env = "SELFCHAT_RELAY_HOSTNAME")]
+    relay_hostname: Option<String>,
+
+    /// An email address Let's Encrypt can write to about the certificate.
+    #[arg(long, env = "SELFCHAT_RELAY_CONTACT")]
+    relay_contact: Option<String>,
+
+    /// Ports the relay listens on: plain HTTP (for the certificate and
+    /// captive-portal checks) and HTTPS.
+    #[arg(long, env = "SELFCHAT_RELAY_HTTP_PORT", default_value_t = 80)]
+    relay_http_port: u16,
+    #[arg(long, env = "SELFCHAT_RELAY_HTTPS_PORT", default_value_t = 443)]
+    relay_https_port: u16,
+}
+
+/// The relay's own traffic limit for each connected app, so one can't use
+/// all of the server's bandwidth.
+const RELAY_BYTES_PER_SEC: u32 = 4 * 1024 * 1024;
+
+/// Starts the built-in relay. Returns its URL and a handle that keeps it
+/// running.
+async fn start_relay(args: &RunArgs, data_dir: &std::path::Path) -> Result<Option<(iroh::RelayUrl, iroh_relay::server::Server)>> {
+    use iroh_relay::server as relay;
+    let Some(host) = args.relay_hostname.as_deref().map(str::trim).filter(|h| !h.is_empty()) else {
+        return Ok(None);
+    };
+    let url: iroh::RelayUrl = format!("https://{host}").parse().context("--relay-hostname isn't a hostname")?;
+    let server_config = rustls::ServerConfig::builder_with_provider(std::sync::Arc::new(rustls::crypto::ring::default_provider()))
+        .with_safe_default_protocol_versions()
+        .context("TLS setup")?
+        .with_no_client_auth();
+    let mut acme = relay::AcmeConfig::letsencrypt(true).domains(vec![host.to_owned()]).cache_path(data_dir.join("relay-certs"));
+    if let Some(c) = args.relay_contact.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
+        acme = acme.contact(vec![format!("mailto:{c}")]);
+    }
+    let cert = relay::CertConfig::LetsEncrypt { acme_config: acme, server_config_builder: server_config };
+    let mut relay_config = relay::RelayConfig::new(SocketAddr::from(([0, 0, 0, 0], args.relay_http_port)));
+    relay_config.tls = Some(relay::TlsConfig::new(SocketAddr::from(([0, 0, 0, 0], args.relay_https_port)), cert));
+    relay_config.limits.client_rx = std::num::NonZeroU32::new(RELAY_BYTES_PER_SEC).map(relay::ClientRateLimit::new);
+    let mut config = relay::ServerConfig::default();
+    config.relay = Some(relay_config);
+    let server = relay::Server::spawn(config)
+        .await
+        .with_context(|| format!("couldn't start the relay. Are ports {} and {} free and open?", args.relay_http_port, args.relay_https_port))?;
+    tracing::info!(%url, "relay running");
+    Ok(Some((url, server)))
 }
 
 #[derive(clap::Args)]
 struct PairArgs {
     /// The address the app should use to reach this server, e.g.
-    /// https://node.example.com. Defaults to this machine on port 7480.
+    /// https://mailbox.example.com. Defaults to this machine on port 7480.
     #[arg(long, env = "SELFCHAT_PUBLIC_URL")]
     public_url: Option<String>,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
 enum RunMode {
-    PersonalNode,
-    CommunityServer,
+    /// A mailbox server.
+    // `personal-node` and `community-server` are the old names, still accepted.
+    #[value(alias = "personal-node")]
+    Mailbox,
+    /// A community server.
+    #[value(alias = "community-server")]
+    Community,
+    /// A mailbox server and a community server.
     Both,
 }
 
@@ -223,10 +284,10 @@ async fn status(node: &Node) -> Result<()> {
     let s = node.status_local().await?;
     println!("selfchat-server {}", s.version);
     if let Some(name) = &s.name {
-        println!("Name: {name}");
+        println!("Mailbox name: {name}");
     }
     if let Some(id) = &s.node_id {
-        println!("Node id: {id}");
+        println!("Mailbox id: {id}");
     }
     if s.devices.is_empty() {
         println!("
@@ -268,6 +329,10 @@ fn default_key_file() -> &'static str {
 /// The storage key, from `--storage-key` or the key file (made if missing).
 fn storage_key(cli: &Cli) -> Result<StorageKey> {
     if let Some(k) = &cli.storage_key {
+        // Not from the environment, so it was typed on the command line.
+        if std::env::var_os("SELFCHAT_STORAGE_KEY").is_none() {
+            eprintln!("selfchat: --storage-key shows in the list of running programs; use SELFCHAT_STORAGE_KEY or --storage-key-file instead.");
+        }
         return StorageKey::decode(k).context("SELFCHAT_STORAGE_KEY isn't a storage key (32 bytes, base64url)");
     }
     let path = &cli.storage_key_file;
@@ -297,17 +362,21 @@ async fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| selfchat_node::DEFAULT_LOG_FILTER.into()),
+                .unwrap_or_else(|_| selfchat_mailbox::DEFAULT_LOG_FILTER.into()),
         )
         .init();
     let mut cli = Cli::parse();
     let command = cli.command.take().unwrap_or(Command::Run(RunArgs {
         listen: "0.0.0.0:7480".parse().unwrap(),
-        mode: RunMode::PersonalNode,
+        mode: RunMode::Mailbox,
         max_file_mb: 2048,
         no_iroh: false,
         setup: None,
         klipy_key: std::env::var("SELFCHAT_KLIPY_KEY").ok(),
+        relay_hostname: std::env::var("SELFCHAT_RELAY_HOSTNAME").ok(),
+        relay_contact: std::env::var("SELFCHAT_RELAY_CONTACT").ok(),
+        relay_http_port: std::env::var("SELFCHAT_RELAY_HTTP_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(80),
+        relay_https_port: std::env::var("SELFCHAT_RELAY_HTTPS_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(443),
     }));
     match command {
         Command::Run(args) => run(&cli, args).await,
@@ -329,11 +398,11 @@ async fn main() -> Result<()> {
             }
         }
         Command::Status => status(&open_node(&cli, None).await?).await,
-        Command::Unpair { device } => {
+        Command::Forget { device } => {
             let node = open_node(&cli, None).await?;
             match node.unpair(&device).await {
-                Ok(id) => println!("Forgot device {}. It can pair again with a new code.", short(&id)),
-                Err(selfchat_node::NodeError::NotFound) => {
+                Ok(id) => println!("Forgot device {}. It can pair again with a new pairing link.", short(&id)),
+                Err(selfchat_mailbox::NodeError::NotFound) => {
                     bail!("No single paired device starts with \"{device}\". Run `selfchat-server status` to see them.")
                 }
                 Err(e) => return Err(e.into()),
@@ -349,7 +418,7 @@ async fn main() -> Result<()> {
             Ok(())
         }
         Command::Migrate { to: Database::Postgres } => {
-            bail!("Moving to PostgreSQL arrives with community servers (Phase 5: Spaces). Personal nodes always use SQLite.")
+            bail!("Moving to PostgreSQL arrives with community servers (Phase 5: Communities). Mailbox servers always use SQLite.")
         }
     }
 }
@@ -369,8 +438,8 @@ async fn open_node(cli: &Cli, run: Option<&RunArgs>) -> Result<Node> {
 
 async fn run(cli: &Cli, args: RunArgs) -> Result<()> {
     let data_dir = cli.data_dir.clone();
-    if !matches!(args.mode, RunMode::PersonalNode) {
-        bail!("Community server mode arrives in Phase 5: Spaces. Run with --mode personal-node for now.");
+    if !matches!(args.mode, RunMode::Mailbox) {
+        bail!("Community server mode arrives in Phase 5: Communities. Run with --mode mailbox for now.");
     }
     let node = open_node(cli, Some(&args)).await?;
     let config = load_config(cli)?;
@@ -406,25 +475,33 @@ async fn run(cli: &Cli, args: RunArgs) -> Result<()> {
 
     let setup = match args.setup.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(s) => Some(SetupToken::decode(s).context(
-            "SELFCHAT_SETUP isn't a setup token. Copy the whole command again from the app",
+            "SELFCHAT_SETUP isn't a setup token. Copy the whole setup command again from the app",
         )?),
         None => None,
     };
 
-    // Reachable over iroh by the node's key: no domain or open port needed.
+    // The built-in relay, if any, runs until the server stops.
+    let _relay_server;
+    // Reachable over iroh by the mailbox's own key: no domain or open port needed.
     let iroh = if args.no_iroh {
+        _relay_server = None;
         None
     } else {
-        let mut iroh = NodeEndpoint::start(node.clone(), IrohConfig::default())
+        let relay = start_relay(&args, &data_dir).await?;
+        let own_relay = relay.as_ref().map(|(url, _)| url.clone());
+        node.set_own_relay(own_relay.as_ref().map(|u| u.to_string()));
+        // Kept for as long as the server runs.
+        _relay_server = relay.map(|(_, server)| server);
+        let mut iroh = NodeEndpoint::start(node.clone(), IrohConfig { own_relay, ..IrohConfig::default() })
             .await
             .context("couldn't start the iroh endpoint")?;
         if let Some(token) = setup {
             iroh.start_setup(token).await?;
         } else if !node.is_paired().await? {
-            // So a node in Docker can be paired from its logs, without
+            // So a mailbox server in Docker can be paired from its logs, without
             // `docker exec`. Wait briefly for the relay, so pairing is fast.
             for _ in 0..20 {
-                if node.meta(selfchat_node::iroh_api::META_RELAY).await?.is_some() {
+                if node.meta(selfchat_mailbox::iroh_api::META_RELAY).await?.is_some() {
                     break;
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(500)).await;
@@ -440,12 +517,12 @@ async fn run(cli: &Cli, args: RunArgs) -> Result<()> {
 
     // Spans name the method only: paths carry file hashes, and logs never
     // hold anything that could identify what a person stores.
-    let app = selfchat_node::http::router(node)
+    let app = selfchat_mailbox::http::router(node)
         .layer(TraceLayer::new_for_http().make_span_with(|req: &axum::http::Request<_>| tracing::info_span!("request", method = %req.method())));
     let listener = tokio::net::TcpListener::bind(args.listen)
         .await
         .with_context(|| format!("couldn't listen on {}. Is something else using that port?", args.listen))?;
-    tracing::info!(data = %data_dir.display(), "personal node listening on {}", args.listen);
+    tracing::info!(data = %data_dir.display(), "mailbox server listening on {}", args.listen);
     axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
         .with_graceful_shutdown(async {
             let _ = tokio::signal::ctrl_c().await;
@@ -467,15 +544,15 @@ async fn pair(cli: &Cli, args: PairArgs) -> Result<()> {
     Ok(())
 }
 
-/// Makes a pairing code and prints its QR code and link. Returns the relay
-/// the link names, if the node knew one.
+/// Makes a pairing code and prints the pairing link holding it, with its QR
+/// code. Returns the relay the link names, if the mailbox knew one.
 async fn print_pairing(node: &Node, public_url: Option<String>) -> Result<Option<String>> {
     let code = node.new_pairing_code().await?;
-    // The node's iroh id comes from its key; the running server records its
+    // The mailbox's iroh id comes from its key; the running server records its
     // relay so the app's first connection is fast.
     let node_id = iroh::SecretKey::from_bytes(&node.node_secret().await?).public();
-    let node_id = selfchat_node::iroh_api::id_string(&node_id);
-    let relay = node.meta(selfchat_node::iroh_api::META_RELAY).await?;
+    let node_id = selfchat_mailbox::iroh_api::id_string(&node_id);
+    let relay = node.meta(selfchat_mailbox::iroh_api::META_RELAY).await?;
     let link = PairingLink {
         v: 1,
         code: code.clone(),
@@ -490,9 +567,34 @@ async fn print_pairing(node: &Node, public_url: Option<String>) -> Result<Option
         .light_color(Dense1x2::Dark)
         .quiet_zone(true)
         .build();
-    println!("\nIn the selfchat app, open Settings › Mailbox › Add a server that's always on, and paste the link below (or scan this code on a phone):\n");
+    println!("\nIn the selfchat app, open Settings › Mailbox › Add a mailbox server, choose Pairing link, and paste the link below (or scan this code on a phone):\n");
     println!("{qr}");
     println!("Or paste this link:\n  {link}\n");
-    println!("Pairing code {code} works once, for the next 15 minutes.");
+    println!("The link works once, for the next 15 minutes (code {code}).");
     Ok(relay)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_and_new_names_both_work() {
+        let mode = |value: &str| match Cli::try_parse_from(["selfchat-server", "run", "--mode", value]).map(|c| c.command) {
+            Ok(Some(Command::Run(args))) => Some(args.mode),
+            _ => None,
+        };
+        for value in ["mailbox", "personal-node"] {
+            assert!(matches!(mode(value), Some(RunMode::Mailbox)), "{value}");
+        }
+        for value in ["community", "community-server"] {
+            assert!(matches!(mode(value), Some(RunMode::Community)), "{value}");
+        }
+        assert!(matches!(mode("both"), Some(RunMode::Both)));
+        assert!(mode("node").is_none());
+        for name in ["forget", "unpair"] {
+            let cli = Cli::try_parse_from(["selfchat-server", name, "3fQ9xK"]).unwrap();
+            assert!(matches!(cli.command, Some(Command::Forget { device }) if device == "3fQ9xK"), "{name}");
+        }
+    }
 }

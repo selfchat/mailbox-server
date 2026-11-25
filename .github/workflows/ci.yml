@@ -60,7 +60,7 @@ jobs:
       - name: Install tcpdump
         run: command -v tcpdump >/dev/null || (sudo apt-get update && sudo apt-get install -y tcpdump)
       - name: Build the check
-        run: cargo test -p selfchat-node --features iroh --test privacy_check --no-run --locked
+        run: cargo test -p selfchat-mailbox --features iroh --test privacy_check --no-run --locked
       # A full session over iroh on localhost: the test itself checks the
       # data folders and the logs, and writes out what to look for.
       - name: Run it while capturing loopback traffic
@@ -68,7 +68,7 @@ jobs:
           sudo tcpdump -i lo -U -w capture.pcap udp &
           sleep 2
           # Tests run in the crate folder, so give the file an absolute path.
-          PRIVACY_NEEDLES_OUT="$PWD/needles.txt" cargo test -p selfchat-node --features iroh --test privacy_check --locked
+          PRIVACY_NEEDLES_OUT="$PWD/needles.txt" cargo test -p selfchat-mailbox --features iroh --test privacy_check --locked
           sleep 1
           sudo pkill tcpdump || true
           sleep 1

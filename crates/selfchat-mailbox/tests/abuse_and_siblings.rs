@@ -2,7 +2,7 @@
 //! friends' mail, file quotas, unfinished uploads, and what a sibling may
 //! change here.
 
-use selfchat_node::{now_ms, Node, NodeConfig, NodeError, StorageKey};
+use selfchat_mailbox::{now_ms, Node, NodeConfig, NodeError, StorageKey};
 use selfchat_proto::api::BackupInfo;
 use selfchat_proto::envelope::Envelope;
 use selfchat_proto::identity::{DeviceCert, DeviceKey, RecoveryWords};
@@ -120,4 +120,41 @@ async fn a_sibling_cant_add_siblings_send_huge_or_future_backups_or_skip_limits(
     assert!(node.store_synced_backup(&cert.identity, &future, &[0u8; 10]).await.is_err());
     let kept = node.fetch(&cert, 10).await.unwrap().len();
     assert!((1..4).contains(&kept), "copied mail counts against the same limit, kept {kept}");
+}
+
+#[tokio::test]
+async fn asking_for_the_end_of_a_file_isnt_a_download() {
+    let (_dir, node, _, cert) = node_with(|_| {}).await;
+    let file = vec![7u8; 1000];
+    let hash = blake3::hash(&file).to_hex().to_string();
+    node.put_blob_part(&cert.identity, &hash, 0, &file, file.len() as u64).await.unwrap();
+    node.apply_command(&OwnerCommand::FileRecipients { id: hash.clone(), devices: 1 }).await.unwrap();
+    // Only the last part: not a download, and the file stays.
+    assert!(!node.blob_part_served(&hash, "stranger", 999, 1000, 1000));
+    // Every part in order from the start: a download.
+    assert!(!node.blob_part_served(&hash, "bobs-phone", 0, 600, 1000));
+    assert!(node.blob_part_served(&hash, "bobs-phone", 600, 1000, 1000));
+}
+
+#[tokio::test]
+async fn an_inbox_takes_only_a_few_collecting_devices() {
+    let (_dir, node, _, _) = node_with(|_| {}).await;
+    let bob = InboxKey::derive(&RecoveryWords::generate().inbox_root(), &node.node_id().await.unwrap());
+    node.apply_command(&hold(&bob)).await.unwrap();
+    for i in 0..16 {
+        node.fetch_inbox(&bob.encode(), &format!("device-{i}"), 10).await.unwrap();
+    }
+    assert!(matches!(node.fetch_inbox(&bob.encode(), "one-too-many", 10).await, Err(NodeError::Full)));
+    assert!(node.fetch_inbox(&bob.encode(), "device-3", 10).await.is_ok(), "known devices still collect");
+    assert!(node.fetch_inbox(&bob.encode(), &"x".repeat(200), 10).await.is_err(), "device ids are short");
+}
+
+#[tokio::test]
+async fn a_server_with_its_own_relay_says_where_it_is() {
+    let (_dir, node, _, _) = node_with(|_| {}).await;
+    assert!(!node.features().iter().any(|f| f.starts_with("relay")));
+    node.set_own_relay(Some("https://relay.example.org/".into()));
+    let f = node.features();
+    assert!(f.contains(&"relay".to_owned()));
+    assert!(f.contains(&"relay=https://relay.example.org/".to_owned()));
 }

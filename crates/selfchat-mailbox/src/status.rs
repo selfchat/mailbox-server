@@ -1,5 +1,5 @@
-//! What a node is doing, without reading logs: `selfchat-server status`,
-//! `GET /v1/status`, and the app's Mailbox settings. And unpairing a device.
+//! What a mailbox is doing, without reading logs: `selfchat-server status`,
+//! `GET /v1/status`, and the app's Mailbox settings. And forgetting a device.
 
 use std::path::Path;
 
@@ -10,13 +10,13 @@ use sqlx::Row;
 use crate::{Node, NodeError, Result};
 
 impl Node {
-    /// The node's numbers, listing every owner's devices. For the server's
+    /// The mailbox's numbers, listing every owner's devices. For the server's
     /// own CLI.
     pub async fn status_local(&self) -> Result<NodeStatus> {
         self.status_for(None).await
     }
 
-    /// The node's numbers, listing only this owner's devices.
+    /// The mailbox's numbers, listing only this owner's devices.
     pub async fn status(&self, cert: &DeviceCert) -> Result<NodeStatus> {
         let identity = self.authorize(cert).await?;
         self.status_for(Some(&self.owner_tag(&identity))).await
@@ -124,7 +124,7 @@ impl Node {
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
-        tracing::info!("unpaired a device");
+        tracing::info!("forgot a device");
         Ok(found.device.clone())
     }
 }

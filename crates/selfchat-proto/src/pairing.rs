@@ -1,8 +1,8 @@
-//! Pairing an app with a personal node: the node shows a QR code holding a
+//! Pairing an app with a mailbox server: the server shows a QR code holding a
 //! [`PairingLink`]; the app scans it and sends a pairing request with the
 //! one-time code and its device certificate.
 //!
-//! The link names the node by its iroh id, so a node at home works with no
+//! The link names the mailbox by its iroh id, so a server at home works with no
 //! domain or port forwarding. A URL for the HTTP API is optional.
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
@@ -20,13 +20,13 @@ pub struct PairingLink {
     pub v: u8,
     /// One-time code, valid for a few minutes.
     pub code: String,
-    /// The node's iroh id, base64url.
+    /// The mailbox's iroh id, base64url.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node: Option<String>,
-    /// A relay where the node was reachable. Hint only.
+    /// A relay where the mailbox was reachable. Hint only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relay: Option<String>,
-    /// Where the node's HTTP API is, e.g. "https://node.example.com".
+    /// Where the mailbox's HTTP API is, e.g. "https://mailbox.example.com".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
 }

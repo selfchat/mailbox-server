@@ -1,6 +1,6 @@
-//! Replacing recovery words: the node moves its owner to the new key.
+//! Replacing recovery words: the mailbox moves its owner to the new key.
 
-use selfchat_node::{now_ms, Node, NodeConfig, NodeError, StorageKey};
+use selfchat_mailbox::{now_ms, Node, NodeConfig, NodeError, StorageKey};
 use selfchat_proto::envelope::Envelope;
 use selfchat_proto::identity::{DeviceKey, RecoveryWords};
 use selfchat_proto::key_change::KeyChange;

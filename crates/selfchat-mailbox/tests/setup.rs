@@ -1,17 +1,17 @@
-//! Setting up a node from the app with a setup token, and naming it.
+//! Setting up a mailbox server from the app with a setup token, and naming it.
 
 use std::time::Duration;
 
 use iroh::address_lookup::MemoryLookup;
 use iroh::endpoint::presets;
 use iroh::{Endpoint, EndpointAddr, RelayMode, SecretKey};
-use selfchat_node::iroh_api::{id_string, IrohConfig, NodeEndpoint};
-use selfchat_node::setup::SetupState;
-use selfchat_node::{now_ms, Node, NodeConfig, NodeError};
+use selfchat_mailbox::iroh_api::{id_string, IrohConfig, NodeEndpoint};
+use selfchat_mailbox::setup::SetupState;
+use selfchat_mailbox::{now_ms, Node, NodeConfig, NodeError};
 use selfchat_proto::dm::{decode_frame_body, encode_frame, MAX_FRAME};
 use selfchat_proto::identity::{DeviceKey, RecoveryWords};
 use selfchat_proto::mailbox::OwnerCommand;
-use selfchat_proto::node::{self, NodeRequest, NodeResponse};
+use selfchat_proto::node::{self, MailboxRequest, MailboxResponse};
 use selfchat_proto::setup::{self, SetupHello, SetupReply, SetupToken};
 
 /// Alice's laptop key.
@@ -19,12 +19,12 @@ const KEY: [u8; 32] = [42; 32];
 
 async fn start_node(dir: &std::path::Path) -> (Node, NodeEndpoint) {
     let node = Node::open(NodeConfig::new(dir)).await.unwrap();
-    let cfg = IrohConfig { relays: false, dht: false, mdns: false, localhost_only: true };
+    let cfg = IrohConfig { relays: false, own_relay: None, dht: false, mdns: false, localhost_only: true };
     let ep = NodeEndpoint::start(node.clone(), cfg).await.unwrap();
     (node, ep)
 }
 
-/// Alice's laptop, waiting for the node it made `token` for. It answers
+/// Alice's laptop, waiting for the mailbox server it made `token` for. It answers
 /// each hello like the app does and, when the proof is right, pairs.
 async fn laptop(words: &RecoveryWords, token: SetupToken) -> (Endpoint, MemoryLookup) {
     let key = DeviceKey::from_bytes(&KEY);
@@ -56,18 +56,18 @@ async fn laptop(words: &RecoveryWords, token: SetupToken) -> (Endpoint, MemoryLo
             if ok {
                 let conn = accept.connect(EndpointAddr::from(conn.remote_id()), node::ALPN).await.unwrap();
                 let (mut send, mut recv) = conn.open_bi().await.unwrap();
-                let pair = NodeRequest::Pair { code: token.code.clone(), cert: cert.clone() };
+                let pair = MailboxRequest::Pair { code: token.code.clone(), cert: cert.clone() };
                 send.write_all(&encode_frame(&pair).unwrap()).await.unwrap();
                 send.finish().unwrap();
                 let buf = recv.read_to_end(MAX_FRAME + 4).await.unwrap();
-                assert!(matches!(decode_frame_body(&buf[4..]).unwrap(), NodeResponse::Paired { .. }));
+                assert!(matches!(decode_frame_body(&buf[4..]).unwrap(), MailboxResponse::Paired { .. }));
             }
         }
     });
     (ep, lookup)
 }
 
-/// Lets the node and the laptop find each other on localhost.
+/// Lets the mailbox server and the laptop find each other on localhost.
 fn introduce(node_ep: &NodeEndpoint, laptop: &(Endpoint, MemoryLookup)) {
     laptop.1.add_endpoint_info(node_ep.addr());
     let lookup = MemoryLookup::new();
@@ -138,7 +138,7 @@ async fn an_expired_token_is_not_a_pairing_code() {
 async fn a_mailbox_keeps_its_name_and_start_time() {
     let dir = tempfile::tempdir().unwrap();
     let mut cfg = NodeConfig::new(dir.path());
-    cfg.storage_key = Some(selfchat_node::StorageKey::generate());
+    cfg.storage_key = Some(selfchat_mailbox::StorageKey::generate());
     let node = Node::open(cfg).await.unwrap();
     let alice = RecoveryWords::generate();
     let cert = alice.identity().certify(&DeviceKey::generate(), now_ms());

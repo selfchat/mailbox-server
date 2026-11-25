@@ -2,7 +2,7 @@
 //!
 //! The device sends its certificate (signed by its identity) and signs the
 //! method, path, a timestamp and the SHA-256 of the body with its device key.
-//! No passwords or sessions for personal nodes.
+//! No passwords or sessions for mailbox servers.
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
 use ed25519_dalek::{Signature, Verifier};

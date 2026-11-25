@@ -2,8 +2,8 @@
 
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
-use selfchat_node::limits::RateLimits;
-use selfchat_node::{http::router, now_ms, Node, NodeConfig, NodeError};
+use selfchat_mailbox::limits::RateLimits;
+use selfchat_mailbox::{http::router, now_ms, Node, NodeConfig, NodeError};
 use selfchat_proto::envelope::Envelope;
 use selfchat_proto::identity::{DeviceKey, RecoveryWords};
 use selfchat_proto::mailbox::{MailboxLimits, OwnerCommand};

@@ -1,10 +1,10 @@
-//! GIF search for the owner's devices, through the node.
+//! GIF search for the owner's devices, through the mailbox.
 //!
-//! The node asks the GIF service (KLIPY) and fetches the GIFs itself, so the
-//! service sees the node's address and one id for the whole node, never the
+//! The mailbox asks the GIF service (KLIPY) and fetches the GIFs itself, so the
+//! service sees the mailbox's address and one id for the whole mailbox, never the
 //! person searching, their device or who they chat with. Only the owner's
 //! devices may search. Results are remembered for a while so a device can
-//! fetch the GIFs it was shown, by id: the node never fetches an address a
+//! fetch the GIFs it was shown, by id: the mailbox never fetches an address a
 //! device gives it.
 
 use std::collections::{HashMap, VecDeque};
@@ -14,7 +14,7 @@ use selfchat_proto::node::Gif;
 
 use crate::{NodeError, Result};
 
-/// The GIF service a node is set up with.
+/// The GIF service a mailbox is set up with.
 #[derive(Debug, Clone)]
 pub struct GifService {
     /// The KLIPY app key.
@@ -25,7 +25,7 @@ pub struct GifService {
 const PER_PAGE: u32 = 24;
 /// Searches longer than this are cut.
 const MAX_QUERY: usize = 50;
-/// The largest GIF the node fetches.
+/// The largest GIF the mailbox fetches.
 const MAX_GIF_BYTES: usize = 15 * 1024 * 1024;
 /// GIFs remembered from searches, newest kept.
 const REMEMBERED: usize = 2000;
@@ -39,12 +39,12 @@ struct Found {
 }
 
 /// A KLIPY client: searches and fetches GIFs, remembering what it found.
-/// The node uses one for its owner and friends; an app can use one to
+/// A mailbox uses one for its owner and friends; an app can use one to
 /// search directly, when its user chooses that.
 pub struct Gifs {
     service: GifService,
     http: reqwest::Client,
-    /// One id for the whole node, so the service can't tell people apart.
+    /// One id for the whole mailbox, so the service can't tell people apart.
     customer: String,
     found: Mutex<(HashMap<String, Found>, VecDeque<String>)>,
     cache: Mutex<VecDeque<(String, std::sync::Arc<Vec<u8>>)>>,
@@ -55,7 +55,7 @@ impl Gifs {
         let http = reqwest::Client::builder()
             .user_agent("selfchat-server")
             .timeout(std::time::Duration::from_secs(20))
-            .redirect(reqwest::redirect::Policy::limited(3))
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .unwrap_or_default();
         Self {
@@ -139,6 +139,9 @@ impl Gifs {
     }
 
     async fn fetch(&self, url: &str) -> Result<std::sync::Arc<Vec<u8>>> {
+        if !gif_host(url) {
+            return Err(NodeError::NotFound);
+        }
         if let Some((_, b)) = self.cache.lock().unwrap_or_else(|p| p.into_inner()).iter().find(|(u, _)| u == url) {
             return Ok(b.clone());
         }
@@ -158,6 +161,13 @@ impl Gifs {
         }
         Ok(bytes)
     }
+}
+
+/// Only the GIF service's own addresses, over HTTPS: a search result naming
+/// anywhere else isn't fetched.
+fn gif_host(url: &str) -> bool {
+    let Ok(u) = reqwest::Url::parse(url) else { return false };
+    u.scheme() == "https" && u.host_str().is_some_and(|h| h == "klipy.com" || h.ends_with(".klipy.com"))
 }
 
 fn gif_error(e: reqwest::Error) -> NodeError {

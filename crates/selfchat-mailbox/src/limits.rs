@@ -25,6 +25,8 @@ pub enum Action {
     FriendGifs,
     /// A later part of a GIF for a friend.
     FriendGifParts,
+    /// Collecting or acknowledging an inbox's mail.
+    Inbox,
 }
 
 /// Requests per minute each sender may make, by action. Zero turns a
@@ -53,6 +55,7 @@ impl RateLimits {
             Action::FriendGifs => self.friend_gifs_per_minute,
             // A GIF comes in a handful of parts.
             Action::FriendGifParts => self.friend_gifs_per_minute.saturating_mul(8),
+            Action::Inbox => self.deposits_per_minute,
         }
     }
 }

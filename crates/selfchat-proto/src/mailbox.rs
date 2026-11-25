@@ -1,7 +1,7 @@
 //! Mailboxes: what holds mail while someone's devices are offline.
 //!
-//! A mailbox is a personal node, or the built-in mailbox in the desktop app
-//! (the same node code). It holds mail for its owner and for the friends
+//! A mailbox is a mailbox server, or the built-in mailbox in the desktop app
+//! (the same code). It holds mail for its owner and for the friends
 //! the owner chose, each by an opaque inbox ([`crate::inbox`]). Mail for
 //! any other inbox is refused before anything is stored.
 //!
@@ -113,7 +113,7 @@ pub struct MailboxSettings {
     pub limits: MailboxLimits,
     /// The allow-list.
     pub inboxes: Vec<InboxRule>,
-    /// The owner's other personal nodes (iroh ids), which copy mail and
+    /// The owner's other mailbox servers (iroh ids), which copy mail and
     /// backups to and from this one.
     pub siblings: Vec<String>,
 }
@@ -130,7 +130,7 @@ pub enum OwnerCommand {
     /// Delete the mail held for this inbox, but keep holding new mail.
     Clear { inbox: String },
     SetLimits { limits: MailboxLimits },
-    /// The owner's other personal nodes. See [`MailboxSettings::siblings`].
+    /// The owner's other mailbox servers. See [`MailboxSettings::siblings`].
     SetSiblings { nodes: Vec<String> },
     /// Forget one of the owner's devices: it can't collect mail or backups
     /// any more, and mail no longer waits for it.
@@ -142,10 +142,10 @@ pub enum OwnerCommand {
     DropFile { id: String },
     /// From 0.12: a name for this mailbox, shown on all the owner's
     /// devices, such as "Home server". At most [`MAX_NAME_CHARS`]; `None`
-    /// clears it. Kept by this node only, not copied to siblings.
+    /// clears it. Kept by this mailbox only, not copied to siblings.
     SetName { name: Option<String> },
     /// From 0.17: let the friends this mailbox holds mail for search GIFs
-    /// through it ([`crate::node::NodeRequest::GifSearchFor`]), with the
+    /// through it ([`crate::node::MailboxRequest::GifSearchFor`]), with the
     /// owner's GIF service. Off until the owner turns it on.
     ShareGifs { on: bool },
 }

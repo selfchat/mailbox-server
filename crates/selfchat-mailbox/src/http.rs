@@ -1,5 +1,5 @@
-//! The personal node's HTTP API. The server binary mounts this router, and
-//! so will the desktop app when it runs as a personal node.
+//! The mailbox's HTTP API. The server binary mounts this router, and so
+//! will the desktop app for its built-in mailbox.
 //!
 //! Open endpoints: `/.well-known/selfchat`, health, pairing (needs a
 //! one-time code), deposits and blob downloads (ciphertext only). Everything
@@ -51,7 +51,7 @@ impl From<NodeError> for ApiError {
             NodeError::HashMismatch | NodeError::BadName | NodeError::Proto(_) | NodeError::BadUpload(_) => StatusCode::BAD_REQUEST,
             NodeError::Db(_) | NodeError::Migrate(_) | NodeError::Io(_) | NodeError::WrongKey | NodeError::Sealed => {
                 tracing::error!(error = %e, "request failed");
-                return Self(StatusCode::INTERNAL_SERVER_ERROR, "Something went wrong on the personal node.".into());
+                return Self(StatusCode::INTERNAL_SERVER_ERROR, "Something went wrong on the mailbox.".into());
             }
         };
         Self(status, e.to_string())
@@ -83,19 +83,27 @@ impl<S: Send + Sync> axum::extract::FromRequestParts<S> for Sender {
             v.split(',').next_back()?.trim().parse::<std::net::IpAddr>().ok()
         };
         let ip = match peer {
-            Some(p) if p.is_loopback() || is_private(&p) => forwarded().unwrap_or(p),
+            Some(p) if p.is_loopback() || trusted_proxy(&p) => forwarded().unwrap_or(p),
             other => other.unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)),
         };
         Ok(Self(ip.to_string()))
     }
 }
 
-/// A proxy on a private network (a Docker bridge) counts as local.
-fn is_private(ip: &std::net::IpAddr) -> bool {
-    match ip {
-        std::net::IpAddr::V4(v4) => v4.is_private(),
-        std::net::IpAddr::V6(_) => false,
-    }
+/// A reverse proxy the owner named in `SELFCHAT_TRUSTED_PROXIES` (addresses,
+/// comma-separated). Only it, or one on this machine, may say who a request
+/// is from: anyone else's `X-Forwarded-For` is ignored.
+fn trusted_proxy(ip: &std::net::IpAddr) -> bool {
+    static TRUSTED: std::sync::OnceLock<Vec<std::net::IpAddr>> = std::sync::OnceLock::new();
+    TRUSTED
+        .get_or_init(|| {
+            std::env::var("SELFCHAT_TRUSTED_PROXIES")
+                .unwrap_or_default()
+                .split(',')
+                .filter_map(|a| a.trim().parse().ok())
+                .collect()
+        })
+        .contains(ip)
 }
 
 pub fn router(node: Node) -> Router {
@@ -208,12 +216,14 @@ async fn mailbox_status(State(node): State<Node>, method: Method, uri: Uri, head
 
 /// Inbox mail is collected with the inbox key, which only the inbox's
 /// devices have; send it over HTTPS only.
-async fn fetch_inbox(State(node): State<Node>, Json(req): Json<InboxFetchRequest>) -> ApiResult<Json<MailboxList>> {
+async fn fetch_inbox(State(node): State<Node>, Sender(from): Sender, Json(req): Json<InboxFetchRequest>) -> ApiResult<Json<MailboxList>> {
+    node.allow(Action::Inbox, &from)?;
     let items = node.fetch_inbox(&req.key, &req.device, req.limit.unwrap_or(200)).await?;
     Ok(Json(MailboxList { items }))
 }
 
-async fn ack_inbox(State(node): State<Node>, Json(req): Json<InboxAckRequest>) -> ApiResult<StatusCode> {
+async fn ack_inbox(State(node): State<Node>, Sender(from): Sender, Json(req): Json<InboxAckRequest>) -> ApiResult<StatusCode> {
+    node.allow(Action::Inbox, &from)?;
     node.ack_inbox(&req.key, &req.device, &req.ids).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -267,7 +277,10 @@ async fn get_blob(State(node): State<Node>, Path(hash): Path<String>, Sender(fro
             }
         },
     };
-    let done = Some((node.clone(), hash, format!("http:{from}")));
+    // Only a download of all of it, from the start, counts toward the
+    // file's recipients: not one that asks for just the last byte.
+    let whole = range.is_none_or(|(start, end)| start == 0 && end + 1 >= size);
+    let done = whole.then(|| (node.clone(), hash, format!("http:{from}")));
     file_response(&node, &path, size, range, done).await
 }
 

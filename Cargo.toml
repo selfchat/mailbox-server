@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.21.0"
+version = "0.22.0"
 edition = "2021"
 rust-version = "1.94"
 license = "AGPL-3.0-or-later"
@@ -11,7 +11,7 @@ repository = "https://github.com/selfchat/server"
 
 [workspace.dependencies]
 selfchat-proto = { path = "crates/selfchat-proto" }
-selfchat-node = { path = "crates/selfchat-node" }
+selfchat-mailbox = { path = "crates/selfchat-mailbox" }
 selfchat-community = { path = "crates/selfchat-community" }
 
 anyhow = "1"

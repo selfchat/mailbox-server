@@ -7,7 +7,7 @@
 //!   identity, and pads the payload to a fixed size ([`crate::padding`]).
 //!   Use it for every mailbox listed with an inbox in the recipient's
 //!   identity record.
-//! - **v1** names the recipient's identity. Kept for personal nodes listed
+//! - **v1** names the recipient's identity. Kept for mailbox servers listed
 //!   only under `n=` in the record, which may be older than 0.10.
 
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
@@ -17,7 +17,7 @@ use crate::error::{Error, Result};
 use crate::identity::IdentityId;
 use crate::{inbox, padding};
 
-/// Largest envelope a node must accept. Media goes through blobs instead.
+/// Largest envelope a mailbox must accept. Media goes through blobs instead.
 pub const MAX_CIPHERTEXT_BYTES: usize = 256 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

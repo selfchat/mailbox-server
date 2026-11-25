@@ -28,7 +28,7 @@ selfchat/server. Each issue sits in the phase that needs it.
   change goes through a pull request. Releases are the only exception
   (`pnpm release` commits the version bump and tags it).
 - Branch from an up-to-date `main`. Name branches after the change, in
-  lowercase with hyphens: `personal-node`, `fix-api-types-publish`,
+  lowercase with hyphens: `mailbox-server`, `fix-api-types-publish`,
   `status-menu`.
 - Keep branches short-lived, merged within days. A branch can hold several
   related changes: one commit per change, in one pull request. Each commit

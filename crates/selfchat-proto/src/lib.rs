@@ -13,7 +13,7 @@
 //!   opaque inbox ([`inbox`]) and padded to fixed sizes ([`padding`])
 //! - mailboxes: allow-lists, limits, offers and owner commands ([`mailbox`])
 //! - the signed event log communities are built on ([`event`])
-//! - pairing an app with a personal node ([`pairing`]) and talking to it over iroh ([`node`])
+//! - pairing an app with a mailbox server ([`pairing`]) and talking to it over iroh ([`node`])
 //! - `/.well-known/selfchat` and the server API types ([`api`])
 //!
 //! Changes here land first, then the app bumps its pinned version. Servers

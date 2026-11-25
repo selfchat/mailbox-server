@@ -1,9 +1,9 @@
-//! selfchat-node: the personal node engine.
+//! selfchat-mailbox: the mailbox engine.
 //!
-//! A personal node is an always-on machine that holds one person's
-//! encrypted mail, media and backups. It never holds a key that can open
-//! them. The same code runs inside the desktop app (the built-in mailbox)
-//! and in the `selfchat-server` binary.
+//! A mailbox holds a person's encrypted mail, media and backups while their
+//! devices are off. It never holds a key that can open them. The same code
+//! runs inside the desktop app (the built-in mailbox) and in the
+//! `selfchat-server` binary (a mailbox server).
 //!
 //! What it stores is sealed again with a storage key kept outside the data
 //! folder ([`vault`]), so a copied disk shows neither messages nor whose
@@ -51,28 +51,28 @@ const META_SHARE_GIFS: &str = "share_gifs";
 pub enum NodeError {
     #[error("Not found.")]
     NotFound,
-    #[error("This device isn't paired with this personal node.")]
+    #[error("This device isn't paired with this mailbox.")]
     NotPaired,
     #[error("This device's certificate isn't valid.")]
     BadCert,
-    #[error("This personal node doesn't hold messages for that person.")]
+    #[error("This mailbox doesn't hold messages for that person.")]
     UnknownRecipient,
-    #[error("That pairing code is wrong or has expired. Make a new one with `selfchat-server pair`.")]
+    #[error("That pairing link is wrong or has expired. Make a new one with `selfchat-server pair`.")]
     BadPairingCode,
-    #[error("This personal node is full for this person. Messages arrive again once space frees up.")]
+    #[error("This mailbox is full for this person. Messages arrive again once space frees up.")]
     Full,
-    #[error("This file is larger than this personal node allows.")]
+    #[error("This file is larger than this mailbox allows.")]
     TooLarge,
     #[error("The file didn't match its hash, so it was rejected.")]
     HashMismatch,
-    /// A part arrived out of order; the node has this many bytes.
+    /// A part arrived out of order; the mailbox has this many bytes.
     #[error("Send the upload from byte {0}.")]
     BadUpload(u64),
     #[error("The GIF service didn't answer. Try again in a moment.")]
     GifService,
     #[error("A mailbox name can be at most 64 characters.")]
     BadName,
-    #[error("This personal node can't do that yet. Update it to the latest version.")]
+    #[error("This mailbox can't do that yet. Update it to the latest version.")]
     Unsupported,
     #[error("Too many requests. Wait a minute and try again.")]
     RateLimited,
@@ -101,7 +101,7 @@ pub enum NodeError {
 pub type Result<T> = std::result::Result<T, NodeError>;
 
 impl NodeError {
-    /// The code apps act on, in [`selfchat_proto::node::NodeResponse::Error`].
+    /// The code apps act on, in [`selfchat_proto::node::MailboxResponse::Error`].
     pub fn code(&self) -> Option<selfchat_proto::node::ErrorCode> {
         use selfchat_proto::node::ErrorCode;
         Some(match self {
@@ -120,13 +120,13 @@ impl NodeError {
 /// which are people's devices.
 pub const DEFAULT_LOG_FILTER: &str = "info,iroh=warn,iroh_relay=warn,iroh_quinn=warn,iroh_mainline_address_lookup=warn,iroh_mdns_address_lookup=warn,tower_http=warn,sqlx=warn";
 
-/// What this node can do, for `Info` and `/.well-known/selfchat`.
+/// What this mailbox can do, for `Info` and `/.well-known/selfchat`.
 pub const FEATURES: &[&str] = &["mailbox", "blobs", "backup", "inbox", "status", "backups", "sync", "name", "setup"];
 
 #[derive(Debug, Clone)]
 pub struct NodeConfig {
     pub data_dir: PathBuf,
-    /// Encrypts what the node stores. Keep it outside the data folder: in
+    /// Encrypts what the mailbox stores. Keep it outside the data folder: in
     /// the OS key store for the built-in mailbox, or a key file or
     /// environment variable for a server. Without one, data is stored
     /// unencrypted (beyond the senders' own encryption). Always open a data
@@ -143,7 +143,7 @@ pub struct NodeConfig {
     pub max_file_bytes_per_owner: u64,
     /// Mail held for one friend's inbox, until the owner sets a limit.
     pub default_inbox_bytes: u64,
-    /// All mail on the node together, until the owner sets a limit.
+    /// All mail on the mailbox together, until the owner sets a limit.
     pub default_total_mail_bytes: u64,
     /// How many of each owner's backups are kept, newest first.
     pub backups_kept: usize,
@@ -151,7 +151,7 @@ pub struct NodeConfig {
     pub pairing_ttl_ms: i64,
     /// What each sender may do without being an owner, per minute.
     pub rate_limits: limits::RateLimits,
-    /// GIF search for the owners, through the node. Off unless set.
+    /// GIF search for the owners, through the mailbox. Off unless set.
     #[cfg(feature = "gifs")]
     pub gifs: Option<GifService>,
 }
@@ -201,12 +201,16 @@ struct Inner {
     cfg: NodeConfig,
     vault: Vault,
     limiter: limits::Limiter,
-    /// When this node was opened, in milliseconds since the epoch.
+    /// When this mailbox was opened, in milliseconds since the epoch.
     started_at: i64,
     #[cfg(feature = "gifs")]
     gifs: Option<gifs::Gifs>,
-    /// The owner lets friends search GIFs through this node.
+    /// The owner lets friends search GIFs through this mailbox.
     share_gifs: std::sync::atomic::AtomicBool,
+    /// The relay this server runs itself, if any.
+    own_relay: std::sync::Mutex<Option<String>>,
+    /// How far each reader has read each file in parts, from the start.
+    reads: std::sync::Mutex<std::collections::HashMap<(String, String), u64>>,
 }
 
 fn valid_hash(hash: &str) -> bool {
@@ -228,7 +232,7 @@ impl Node {
         sqlx::migrate!("../../migrations/sqlite").run(&db).await?;
         let vault = Vault::new(cfg.storage_key.as_ref());
         if vault.unkeyed {
-            tracing::warn!("no storage key set: the node's data folder isn't encrypted at rest");
+            tracing::warn!("no storage key set: the mailbox's data folder isn't encrypted at rest");
         }
         let limiter = limits::Limiter::new(cfg.rate_limits);
         #[cfg(feature = "gifs")]
@@ -243,6 +247,8 @@ impl Node {
                 #[cfg(feature = "gifs")]
                 gifs,
                 share_gifs: Default::default(),
+                reads: Default::default(),
+                own_relay: Default::default(),
             }),
         };
         let share = node.meta(META_SHARE_GIFS).await?.is_some();
@@ -262,7 +268,7 @@ impl Node {
         &self.inner.cfg
     }
 
-    /// What this node can do: [`FEATURES`], plus `"gifs"` when it's set up
+    /// What this mailbox can do: [`FEATURES`], plus `"gifs"` when it's set up
     /// with a GIF service.
     pub fn features(&self) -> Vec<String> {
         let mut f: Vec<String> = FEATURES.iter().map(|f| f.to_string()).collect();
@@ -272,10 +278,25 @@ impl Node {
                 f.push("gifsForFriends".into());
             }
         }
+        // Its owners' apps add this server's relay to theirs: "relay", and
+        // "relay=<url>" saying where (older apps ignore both).
+        if let Some(url) = self.own_relay() {
+            f.push("relay".into());
+            f.push(format!("relay={url}"));
+        }
         f
     }
 
-    /// The node is set up with a GIF service.
+    /// The relay this server runs itself, if any.
+    pub fn own_relay(&self) -> Option<String> {
+        self.inner.own_relay.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    pub fn set_own_relay(&self, url: Option<String>) {
+        *self.inner.own_relay.lock().unwrap_or_else(|p| p.into_inner()) = url;
+    }
+
+    /// The mailbox is set up with a GIF service.
     pub fn has_gifs(&self) -> bool {
         #[cfg(feature = "gifs")]
         return self.inner.gifs.is_some();
@@ -283,7 +304,7 @@ impl Node {
         false
     }
 
-    /// The owner lets friends search GIFs through this node.
+    /// The owner lets friends search GIFs through this mailbox.
     pub fn shares_gifs(&self) -> bool {
         self.inner.share_gifs.load(std::sync::atomic::Ordering::Relaxed)
     }
@@ -299,7 +320,7 @@ impl Node {
         Ok(())
     }
 
-    /// Checks a friend may search GIFs here: the owner shares it, this node
+    /// Checks a friend may search GIFs here: the owner shares it, this mailbox
     /// holds mail for the inbox `key` collects, and they're within the
     /// limit.
     async fn friend_gifs_allowed(&self, key: &str) -> Result<()> {
@@ -319,7 +340,7 @@ impl Node {
         Ok(slot)
     }
 
-    /// [`Node::gif_search`] for a friend this node holds mail for.
+    /// [`Node::gif_search`] for a friend this mailbox holds mail for.
     pub async fn gif_search_for(&self, key: &str, query: &str, page: u32) -> Result<(Vec<selfchat_proto::node::Gif>, Option<u32>)> {
         self.friend_gifs_allowed(key).await?;
         #[cfg(feature = "gifs")]
@@ -330,7 +351,7 @@ impl Node {
         Err(NodeError::Unsupported)
     }
 
-    /// [`Node::gif_part`] for a friend this node holds mail for. Every part
+    /// [`Node::gif_part`] for a friend this mailbox holds mail for. Every part
     /// checks the friend's inbox key and counts against their limit (later
     /// parts against a larger one), and only the first part may fetch the
     /// GIF from the service: later ones are served from what it fetched.
@@ -406,7 +427,7 @@ impl Node {
     pub async fn new_pairing_code(&self) -> Result<String> {
         const ALPHABET: &[u8] = b"ABCDEFGHJKMNPQRSTUVWXYZ23456789";
         // Made before the await: the thread's RNG can't cross it, and the
-        // future must be Send so the desktop app can run the node.
+        // future must be Send so the desktop app can run the mailbox.
         let code = {
             let mut rng = rand::thread_rng();
             (0..3)
@@ -457,7 +478,7 @@ impl Node {
         Ok(cert.identity.clone())
     }
 
-    /// When this node was opened, in milliseconds since the epoch.
+    /// When this mailbox was opened, in milliseconds since the epoch.
     pub fn started_at(&self) -> i64 {
         self.inner.started_at
     }
@@ -581,10 +602,16 @@ impl Node {
         .await?;
         let mut out = Vec::new();
         for r in rows {
-            sqlx::query("DELETE FROM key_packages WHERE seq = ?")
-                .bind(r.get::<i64, _>(0))
-                .execute(&mut *tx)
-                .await?;
+            // Each device's last one is handed out but kept, so someone who
+            // claims them all can't stop new chats with that device until
+            // it restocks.
+            sqlx::query(
+                "DELETE FROM key_packages WHERE seq = ?1
+                   AND (SELECT COUNT(*) FROM key_packages k WHERE k.device = key_packages.device) > 1",
+            )
+            .bind(r.get::<i64, _>(0))
+            .execute(&mut *tx)
+            .await?;
             out.push(self.vault().open_string(&r.get::<Vec<u8>, _>(1))?);
         }
         tx.commit().await?;
@@ -620,7 +647,7 @@ impl Node {
             .map(|r| r.get(0)))
     }
 
-    /// Writes a consistent copy of the database to `path` while the node
+    /// Writes a consistent copy of the database to `path` while the mailbox
     /// keeps running, for backups. Its contents stay sealed.
     pub async fn snapshot_db(&self, path: &std::path::Path) -> Result<()> {
         let path = path.to_str().ok_or_else(|| NodeError::Io(std::io::Error::other("backup path isn't valid text")))?;
@@ -628,7 +655,7 @@ impl Node {
         Ok(())
     }
 
-    /// This node's own iroh key, made on first use and kept in its data folder.
+    /// This mailbox's own iroh key, made on first use and kept in its data folder.
     pub async fn node_secret(&self) -> Result<[u8; 32]> {
         let path = self.inner.cfg.data_dir.join("node.key");
         match tokio::fs::read(&path).await {
@@ -636,7 +663,9 @@ impl Node {
             Ok(_) => Err(NodeError::Io(std::io::Error::other("node.key is damaged"))),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 let key: [u8; 32] = rand::random();
-                tokio::fs::write(&path, key).await?;
+                // Readable only by the server's own user.
+                let p = path.clone();
+                tokio::task::spawn_blocking(move || vault::write_private(&p, &key)).await.map_err(std::io::Error::other)??;
                 Ok(key)
             }
             Err(e) => Err(e.into()),
@@ -645,9 +674,9 @@ impl Node {
 
     // Mailbox ------------------------------------------------------------------
 
-    /// Stores mail for one of this node's owners (v1, by identity) or for an
+    /// Stores mail for one of this mailbox's owners (v1, by identity) or for an
     /// inbox on its allow-list (v2). Anyone may deposit; the envelope does
-    /// not say who sent it. Refused before anything is stored if the node
+    /// not say who sent it. Refused before anything is stored if the mailbox
     /// doesn't hold mail for the recipient or there's no room.
     pub async fn deposit(&self, env: &Envelope) -> Result<String> {
         let json = serde_json::to_string(env).expect("envelope serializes");
@@ -829,7 +858,7 @@ impl Node {
         if total > self.inner.cfg.max_blob_bytes {
             return Err(NodeError::TooLarge);
         }
-        let Some(part) = self.upload_part(&format!("blob-{hash}"), offset, data, total).await? else {
+        let Some(part) = self.upload_part(&format!("blob-{}-{hash}", self.owner_tag(owner)), offset, data, total).await? else {
             return Ok(false);
         };
         let result = async {
@@ -857,13 +886,36 @@ impl Node {
         Ok((files::read_sealed_at(self.vault(), &path, offset, max).await?, size))
     }
 
-    /// When a new file expires: after the owner's file keep-for (the node's
+    /// When a new file expires: after the owner's file keep-for (the mailbox's
     /// configured time until an owner sets one), or never.
     async fn file_expiry(&self, now: i64) -> Result<Option<i64>> {
         Ok(match self.stored_settings().await? {
             Some(s) => s.limits.file_keep.as_ms().map(|ms| now + ms),
             None => Some(now + self.inner.cfg.mail_ttl_ms),
         })
+    }
+
+    /// `reader` was served bytes `start..end` of a file `total` long, in
+    /// parts. True once it has had all of it in order from the start, so
+    /// asking only for the last byte doesn't count as a download.
+    pub fn blob_part_served(&self, hash: &str, reader: &str, start: u64, end: u64, total: u64) -> bool {
+        let mut reads = self.inner.reads.lock().unwrap_or_else(|p| p.into_inner());
+        let key = (hash.to_owned(), reader.to_owned());
+        let had = if start == 0 { 0 } else { reads.get(&key).copied().unwrap_or(0) };
+        if start > had {
+            return false;
+        }
+        let now = had.max(end);
+        if now >= total {
+            reads.remove(&key);
+            return true;
+        }
+        // A handful of downloads at a time per server: forget the oldest.
+        if reads.len() > 10_000 {
+            reads.clear();
+        }
+        reads.insert(key, now);
+        false
     }
 
     /// `reader` (a device id, or an address over HTTP) has downloaded all

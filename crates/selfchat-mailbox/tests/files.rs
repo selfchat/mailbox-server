@@ -4,7 +4,7 @@
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
 use http_body_util::BodyExt;
-use selfchat_node::{http::router, now_ms, Node, NodeConfig, NodeError};
+use selfchat_mailbox::{http::router, now_ms, Node, NodeConfig, NodeError};
 use selfchat_proto::identity::{DeviceCert, DeviceKey, RecoveryWords};
 use selfchat_proto::mailbox::{Keep, MailboxLimits, OwnerCommand};
 use tower::ServiceExt;

@@ -1,8 +1,8 @@
-//! What a node keeps on disk is sealed with its storage key.
+//! What a mailbox keeps on disk is sealed with its storage key.
 
 use std::path::Path;
 
-use selfchat_node::{now_ms, Node, NodeConfig, NodeError, StorageKey};
+use selfchat_mailbox::{now_ms, Node, NodeConfig, NodeError, StorageKey};
 use selfchat_proto::envelope::Envelope;
 use selfchat_proto::identity::{DeviceKey, RecoveryWords};
 
@@ -68,7 +68,7 @@ async fn nothing_identifying_on_disk_and_the_key_is_checked() {
         b"MARKER-backup",
     ];
     assert_absent(dir.path(), &needles);
-    // The node itself still reads it all back.
+    // The mailbox itself still reads it all back.
     assert_eq!(node.fetch(&cert, 10).await.unwrap()[0].envelope, env);
     assert_eq!(node.read_blob(&hash, 0, 1 << 20).await.unwrap().0, file);
     assert_eq!(node.read_backup(&cert.identity, 0, 100).await.unwrap().0, b"MARKER-backup");

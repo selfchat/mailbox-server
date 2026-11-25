@@ -2,10 +2,10 @@
 //!
 //! Apple and Google only deliver notifications sent with the publisher's
 //! credentials. The relay sees device tokens and empty wake-up pings, never
-//! message content or who is talking to whom. Personal nodes ask it to wake
-//! a phone; the phone then fetches its mail from its personal nodes.
+//! message content or who is talking to whom. Mailbox servers ask it to wake
+//! a phone; the phone then fetches its mail from its mailbox servers.
 //!
-//! The endpoints exist so apps and nodes can be built against them; sending
+//! The endpoints exist so apps and mailbox servers can be built against them; sending
 //! through APNs (including call pushes for CallKit) and FCM comes in Phase 6: Mobile.
 
 use axum::http::StatusCode;

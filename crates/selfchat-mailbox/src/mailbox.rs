@@ -1,6 +1,6 @@
 //! Holding mail for friends: the allow-list, limits and keep-for.
 //!
-//! A node holds mail for its owners (by identity, as before) and for the
+//! A mailbox holds mail for its owners (by identity, as before) and for the
 //! inboxes on its allow-list ([`selfchat_proto::mailbox`]). Deposits for any
 //! other inbox are refused before anything is stored. The owner's devices
 //! change the settings with signed [`OwnerCommand`]s; people who run their
@@ -18,13 +18,16 @@ use sqlx::Row;
 use crate::{now_ms, record_acks, Node, NodeError, Result, DAY_MS};
 
 const META_SETTINGS: &str = "mailbox_settings";
+/// Devices that may collect one inbox, and the longest device id.
+const MAX_INBOX_DEVICES: i64 = 16;
+const MAX_DEVICE_ID: usize = 64;
 
 impl Node {
     pub(crate) fn inbox_slot(&self, inbox_id: &str) -> String {
         self.vault().tag("inbox", inbox_id)
     }
 
-    /// This node's iroh id, base64url: what owner commands are bound to.
+    /// This mailbox's iroh id, base64url: what owner commands are bound to.
     pub async fn node_id(&self) -> Result<String> {
         let secret = self.node_secret().await?;
         let public = ed25519_dalek::SigningKey::from_bytes(&secret).verifying_key();
@@ -74,7 +77,7 @@ impl Node {
     }
 
     /// How long mail in the owners' own slots is kept, in ms (None: forever).
-    /// The node's configured time, unless an owner set one.
+    /// The mailbox's configured time, unless an owner set one.
     pub(crate) async fn owner_keep_ms(&self) -> Result<Option<i64>> {
         Ok(match self.stored_settings().await? {
             Some(s) => s.limits.keep.as_ms(),
@@ -245,7 +248,7 @@ impl Node {
     // Deposits -------------------------------------------------------------------
 
     /// Room for `size` more bytes in `slot`, under its own limit and the
-    /// node's total. Makes room by deleting the slot's oldest mail if the
+    /// mailbox's total. Makes room by deleting the slot's oldest mail if the
     /// owner chose that.
     pub(crate) async fn make_room(&self, slot: &str, slot_limit: Option<u64>, size: u64) -> Result<()> {
         let limits = self.limits().await?;
@@ -302,7 +305,21 @@ impl Node {
         if self.inbox_rule(&slot).await?.is_none() {
             return Err(NodeError::NotHeld);
         }
+        if device.is_empty() || device.len() > MAX_DEVICE_ID {
+            return Err(NodeError::BadCert);
+        }
         let device = self.device_tag(device);
+        // A few devices per inbox: someone with the key can't add so many
+        // that mail is never collected by all of them and never deleted.
+        let known = sqlx::query("SELECT COUNT(*), SUM(device = ?2) FROM inbox_devices WHERE slot = ?1")
+            .bind(&slot)
+            .bind(&device)
+            .fetch_one(self.db())
+            .await?;
+        let (count, mine): (i64, Option<i64>) = (known.get(0), known.get(1));
+        if mine.unwrap_or(0) == 0 && count >= MAX_INBOX_DEVICES {
+            return Err(NodeError::Full);
+        }
         sqlx::query(
             "INSERT INTO inbox_devices (slot, device, last_seen) VALUES (?, ?, ?)
              ON CONFLICT(slot, device) DO UPDATE SET last_seen = excluded.last_seen",

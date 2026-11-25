@@ -15,7 +15,7 @@
 //! - in the old identity's record on the DHT, as an `x=` entry
 //!   ([`crate::record::IdentityRecord::moved`]), so friends who were away
 //!   find it when they look the old key up;
-//! - to the person's own mailbox servers, as `NodeRequest::KeyChange`,
+//! - to the person's own mailbox servers, as `MailboxRequest::KeyChange`,
 //!   which move what they keep for `old` to `new`.
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};

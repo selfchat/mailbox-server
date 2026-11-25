@@ -1,4 +1,4 @@
-use selfchat_node::{now_ms, Node, NodeConfig, NodeError};
+use selfchat_mailbox::{now_ms, Node, NodeConfig, NodeError};
 use selfchat_proto::envelope::Envelope;
 use selfchat_proto::identity::{DeviceKey, RecoveryWords};
 

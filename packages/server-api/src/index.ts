@@ -17,7 +17,7 @@ export type DepositResponse = { id: string }
 export type DeviceCert = { identity: string; device: string; created_at: number; signature: string }
 
 /**
- * One of the owner's devices, as the node sees it.
+ * One of the owner's devices, as the mailbox sees it.
  */
 export type DeviceStatus = { device: string; identity: string; 
 /**
@@ -25,7 +25,7 @@ export type DeviceStatus = { device: string; identity: string;
  */
 firstSeen: number; 
 /**
- * Last time it contacted the node.
+ * Last time it contacted the mailbox.
  */
 lastSeen: number; 
 /**
@@ -61,7 +61,7 @@ createdAt: number }
 export type ErrorBody = { message: string }
 
 /**
- * Why a request failed, in [`NodeResponse::Error`].
+ * Why a request failed, in [`MailboxResponse::Error`].
  */
 export type ErrorCode = 
 /**
@@ -82,7 +82,7 @@ export type ErrorCode =
  */
 "notAllowed" | 
 /**
- * The command was signed before the last one this node took from that
+ * The command was signed before the last one this mailbox took from that
  * device. Sign it again with the current time.
  */
 "replayed"
@@ -173,7 +173,7 @@ export type Keep =
 
 export type MailboxItem = { id: string; envelope: Envelope; 
 /**
- * Node's clock when it arrived, milliseconds since the epoch.
+ * The mailbox's clock when it arrived, milliseconds since the epoch.
  */
 receivedAt: number }
 
@@ -215,7 +215,7 @@ export type MailboxSettings = { limits: MailboxLimits;
  */
 inboxes: InboxRule[]; 
 /**
- * The owner's other personal nodes (iroh ids), which copy mail and
+ * The owner's other mailbox servers (iroh ids), which copy mail and
  * backups to and from this one.
  */
 siblings: string[] }
@@ -229,16 +229,20 @@ export type MailboxStatus = { limits: MailboxLimits; inboxes: InboxStatus[]; sib
  */
 bytes: number }
 
-export type Mode = "personalNode" | "communityServer"
+export type Mode = 
+/**
+ * A mailbox server. Sent as `personalNode`, its old name.
+ */
+"personalNode" | "communityServer"
 
 /**
- * What a node is doing: `selfchat-server status`, `GET /v1/status`, and
+ * What a mailbox is doing: `selfchat-server status`, `GET /v1/status`, and
  * the app's Mailbox settings. For an owner's device, only that owner's
- * devices are listed; every number covers the whole node.
+ * devices are listed; every number covers the whole mailbox.
  */
 export type NodeStatus = { version: string; 
 /**
- * The node's iroh id, once it has started.
+ * The mailbox's iroh id, once it has started.
  */
 nodeId: string | null; devices: DeviceStatus[]; 
 /**
@@ -246,11 +250,11 @@ nodeId: string | null; devices: DeviceStatus[];
  */
 mailWaiting: number; mailBytes: number; files: number; fileBytes: number; backups: number; backupBytes: number; 
 /**
- * Everything in the node's data folder, in bytes.
+ * Everything in the mailbox's data folder, in bytes.
  */
 diskUsed: number; 
 /**
- * Space left on that disk, when the node can tell.
+ * Space left on that disk, when the mailbox can tell.
  */
 diskFree: number | null; 
 /**
@@ -259,11 +263,11 @@ diskFree: number | null;
  */
 name?: string | null; 
 /**
- * From 0.12: when the node started, in milliseconds since the epoch.
+ * From 0.12: when the mailbox started, in milliseconds since the epoch.
  */
 startedAt?: number | null; 
 /**
- * From 0.17: the node is set up with a GIF service.
+ * From 0.17: the mailbox is set up with a GIF service.
  */
 gifs: boolean; 
 /**
@@ -289,7 +293,7 @@ export type OwnerCommand =
  */
 { type: "clear"; inbox: string } | { type: "setLimits"; limits: MailboxLimits } | 
 /**
- * The owner's other personal nodes. See [`MailboxSettings::siblings`].
+ * The owner's other mailbox servers. See [`MailboxSettings::siblings`].
  */
 { type: "setSiblings"; nodes: string[] } | 
 /**
@@ -309,12 +313,12 @@ export type OwnerCommand =
 /**
  * From 0.12: a name for this mailbox, shown on all the owner's
  * devices, such as "Home server". At most [`MAX_NAME_CHARS`]; `None`
- * clears it. Kept by this node only, not copied to siblings.
+ * clears it. Kept by this mailbox only, not copied to siblings.
  */
 { type: "setName"; name: string | null } | 
 /**
  * From 0.17: let the friends this mailbox holds mail for search GIFs
- * through it ([`crate::node::NodeRequest::GifSearchFor`]), with the
+ * through it ([`crate::node::MailboxRequest::GifSearchFor`]), with the
  * owner's GIF service. Off until the owner turns it on.
  */
 { type: "shareGifs"; on: boolean }
@@ -323,7 +327,7 @@ export type PairRequest = { code: string; cert: DeviceCert }
 
 export type PairResponse = { 
 /**
- * The identity this node now holds mail and backups for.
+ * The identity this mailbox now holds mail and backups for.
  */
 owner: string }
 
@@ -333,28 +337,28 @@ export type PairingLink = { v: number;
  */
 code: string; 
 /**
- * The node's iroh id, base64url.
+ * The mailbox's iroh id, base64url.
  */
 node?: string | null; 
 /**
- * A relay where the node was reachable. Hint only.
+ * A relay where the mailbox was reachable. Hint only.
  */
 relay?: string | null; 
 /**
- * Where the node's HTTP API is, e.g. "https://node.example.com".
+ * Where the mailbox's HTTP API is, e.g. "https://mailbox.example.com".
  */
 url?: string | null }
 
 /**
- * From the node to the device that made the token.
+ * From the mailbox server to the device that made the token.
  */
 export type SetupHello = { 
 /**
- * The node's iroh id, base64url. Pair with this node.
+ * The mailbox's iroh id, base64url. Pair with this mailbox.
  */
 node: string; 
 /**
- * A relay where the node is reachable. Hint only.
+ * A relay where the mailbox is reachable. Hint only.
  */
 relay?: string | null; 
 /**
@@ -364,12 +368,12 @@ proof: string }
 
 export type SetupReply = 
 /**
- * The device will pair now. The node stops trying.
+ * The device will pair now. The mailbox server stops trying.
  */
 { type: "ok" } | 
 /**
- * Not this node: the proof is wrong, the token expired or was
- * cancelled, or the device already paired a node with it. The node
+ * Not this server: the proof is wrong, the token expired or was
+ * cancelled, or the device already paired a mailbox server with it. It
  * stops trying.
  */
 { type: "refused" }

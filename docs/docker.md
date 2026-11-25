@@ -1,11 +1,11 @@
-# Try a personal node in Docker
+# Try a mailbox server in Docker
 
-A quick way to run a personal node on any machine with Docker, pair it with
-the app, and see what it does. For a node you keep, see
-[personal-node.md](personal-node.md) and [setup.md](setup.md).
+A quick way to run a mailbox server on any machine with Docker, pair it with
+the app, and see what it does. For one you keep, see
+[mailbox-server.md](mailbox-server.md) and [setup.md](setup.md).
 
-The node is reached by its own key over iroh, like your devices, so it
-needs no domain, certificate or open port. It works behind a home router.
+The mailbox server is reached by its own key over iroh, like your devices, so
+it needs no domain, certificate or open port. It works behind a home router.
 
 ## 1. Get the image
 
@@ -40,7 +40,7 @@ docker run -d --name selfchat-mailbox --restart unless-stopped \
 - `selfchat-key` holds the storage key that encrypts them. It's made on
   first start and kept apart from the data. Without it the data can't be
   opened.
-- `selfchat-backups` gets a daily encrypted backup of the node.
+- `selfchat-backups` gets a daily encrypted backup of the mailbox server.
 
 To reach its HTTP API from this machine as well, add `-p 7480:7480`. The
 app doesn't need it.
@@ -51,31 +51,32 @@ app doesn't need it.
 docker exec -it selfchat-mailbox selfchat-server pair
 ```
 
-It shows a QR code and a `selfchat://pair/…` link that works once, for 15
-minutes. In the app, open **Settings › Mailbox › Add a server that's always
-on**, paste the link and choose **Pair**. The node shows under **Mailboxes
-in use**.
+It shows a pairing link (`selfchat://pair/…`) and its QR code. The link works
+once, for 15 minutes. In the app, open **Settings › Mailbox › Add a mailbox
+server**, choose **Pairing link**, paste the link and choose **Pair**. The
+mailbox server shows under **Mailboxes in use**.
 
 ## 4. See it working
 
 - **What it holds:** `docker exec selfchat-mailbox selfchat-server status` shows
   paired devices, mail waiting, files, backups and disk space.
 - **Offline delivery:** quit selfchat on one device, send it a message from
-  another, then start it again. The message arrives from the node.
+  another, then start it again. The message arrives from the mailbox server.
 - **A second person:** start another copy of the app with its own account
-  (`SELFCHAT_PROFILE=bob pnpm dev` in selfchat/client). Pair Bob with the node
-  too, or let Alice hold his mail (below).
+  (`SELFCHAT_PROFILE=bob pnpm dev` in selfchat/client). Pair Bob with the
+  mailbox server too, or let Alice hold his mail (below).
 - **Holding mail for friends:** in Alice's app, turn on **Settings ›
   Mailbox › Hold messages for my friends**. Bob sees the offer on his
-  Friends page. Once he accepts, his messages wait on Alice's node while
-  his devices are off. `docker exec selfchat-mailbox selfchat-server mailbox show`
-  lists who the node holds mail for, by inbox: the node never learns names.
+  Friends page. Once he accepts, his messages wait on Alice's mailbox server
+  while his devices are off.
+  `docker exec selfchat-mailbox selfchat-server mailbox show` lists who it holds
+  mail for, by inbox: the mailbox server never learns names.
 - **Logs:** `docker logs -f selfchat-mailbox`. They never name people, devices or
   files.
 
 ## 5. Clean up
 
-Remove the node in the app (**Settings › Mailbox › Mailboxes in use ›
+Remove the mailbox server in the app (**Settings › Mailbox › Mailboxes in use ›
 Remove**), then:
 
 ```sh
@@ -83,4 +84,4 @@ docker rm -f selfchat-mailbox
 docker volume rm selfchat-data selfchat-key selfchat-backups
 ```
 
-Removing the volumes deletes the test node's mail and keys for good.
+Removing the volumes deletes the test mailbox server's mail and keys for good.
