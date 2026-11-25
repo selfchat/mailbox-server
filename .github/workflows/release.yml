@@ -14,11 +14,13 @@ permissions:
   contents: write
   packages: write
 
-# Jobs never run on the machine pull request checks use (CI_RUNNER), since
-# they hold the deploy key for selfchat/server-releases and a token that
-# writes packages: GitHub's runners (a fresh machine each time), or the
-# release-only runner the RELEASE_RUNNER variable names, which must be a
-# separate machine that never runs pull request jobs.
+# These jobs hold the deploy key for selfchat/server-releases and a token
+# that writes packages. They run on GitHub's runners, or the runner the
+# RELEASE_RUNNER variable names. While the repository is private that's
+# the same machine as pull request checks (only collaborators can open
+# pull requests). Once it's public, pull request checks move to GitHub's
+# runners by themselves (ci.yml), so pull request code never runs where
+# releases do.
 jobs:
   api-types:
     name: Publish @selfchat/server-api
