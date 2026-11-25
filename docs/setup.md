@@ -1,10 +1,11 @@
-# Set up a selfchat server
+# Set up a mailbox server
 
-A selfchat server is an always-on mailbox for your messages. While your
-phone is off or your laptop is asleep, it holds what friends send you, and
-hands it over when your devices come back. It can also hold mail for
-friends you choose. It only ever stores encrypted data: it can't read
-your messages, photos or backups, even if someone else runs it.
+A mailbox server is selfchat-server running as a mailbox for you, on a
+machine that's on all the time. While your phone is off or your laptop is
+asleep, it holds what friends send you, and hands it over when your devices
+come back. It can also hold mail for friends you choose. It only ever holds
+encrypted data: it can't read your messages, photos or backups, even if
+someone else runs it.
 
 You don't need a domain name, a certificate or port forwarding: devices
 reach it by its own key, through your router.
@@ -14,15 +15,16 @@ reach it by its own key, through your router.
 A Raspberry Pi 3, 4 or 5 with the 64-bit Raspberry Pi OS works well. Use a
 good SD card or, better, a USB drive.
 
-1. In the app, open **Settings → Mailbox → Add a server that's always
-   on**, and copy the command it shows. It holds a one-time setup token,
-   so the server can find your app by itself.
+1. In the app, open **Settings → Mailbox → Add a mailbox server**, choose
+   **Raspberry Pi or Linux**, and copy the setup command it shows. It holds
+   a one-time setup token, so the server can find your app by itself.
 2. Open a terminal on the Pi (or connect with `ssh`), paste the command
    and run it. Keep the app open: the server shows up there once it has
    connected.
 
-Without the app's command, run the installer on its own, then scan the QR
-code it shows, or paste the link under it, in the same place in the app:
+Without the app's command, run the installer on its own. It shows a pairing
+link and its QR code: in the app, open **Settings → Mailbox → Add a mailbox
+server**, choose **Pairing link** and paste it.
 
 ```sh
 curl -fsSL https://github.com/selfchat/server-releases/releases/latest/download/install.sh | sh
@@ -30,7 +32,7 @@ curl -fsSL https://github.com/selfchat/server-releases/releases/latest/download/
 
 The Docker image takes the same token as `-e SELFCHAT_SETUP=…`.
 
-The server starts by itself whenever the Pi does.
+The mailbox server starts by itself whenever the Pi does.
 
 ## NAS
 

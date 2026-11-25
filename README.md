@@ -6,7 +6,7 @@ protocol crates the app depends on. The app lives in
 
 ## Status
 
-Personal node mode. Phase 1: Encrypted DMs and the server side of Phase 3:
+Mailbox server mode. Phase 1: Encrypted DMs and the server side of Phase 3:
 Everyday messaging are done (v0.11.0); calls come next, in Phase 4.
 
 | Area | State |
@@ -14,18 +14,18 @@ Everyday messaging are done (v0.11.0); calls come next, in Phase 4.
 | `selfchat-proto`: identity and device keys, friend links, signed requests, envelopes, pairing links, signed event log, API types | Done |
 | `selfchat-proto::dm`: device-to-device messaging over iroh (ALPN `selfchat/dm/1`), MLS ciphersuite, key packages, Welcome, app messages | Done (v0.1.0) |
 | `selfchat-proto::call`: voice calls between two devices (ALPN `selfchat/call/1`): ringing over `dm`, Opus audio as datagrams, call records in chats | Done (v0.16.0) |
-| `selfchat-proto::record`: identity records on the Mainline DHT (an identity's devices and personal nodes) | Done (v0.1.0) |
+| `selfchat-proto::record`: identity records on the Mainline DHT (an identity's devices and mailbox servers) | Done (v0.1.0) |
 | Pairing with the app by one-time code and QR | Done |
 | Mailbox: anyone deposits, paired devices fetch and acknowledge; deleted once every device has it, or after 30 days; per-person quota | Done |
 | Media blobs: content-addressed (BLAKE3), checked while uploading, 2 GB default limit, 30-day expiry | Done |
 | Latest encrypted backup per owner | Done |
 | `@selfchat/server-api` TypeScript types | Done |
-| The node over iroh (`selfchat-proto::node`): reachable by its key with no domain or open port; pairing links carry its iroh id | Done (v0.3.0) |
+| The mailbox server over iroh (`selfchat-proto::node`): reachable by its key with no domain or open port; pairing links carry its iroh id | Done (v0.3.0) |
 | Key package stock per device, so friends can start a chat while you're offline | Done (v0.3.0) |
 | Built-in iroh-relay | Phase 4: Calls |
 | Opaque inboxes, padding, and holding mail for friends (allow-list, limits, keep-for) | Done (v0.11.0) |
-| Encrypted storage, nothing identifying in logs, abuse limits, `status` and `unpair` | Done (v0.11.0) |
-| Copies between a person's personal nodes, replace a lost node | Done (v0.11.0) |
+| Encrypted storage, nothing identifying in logs, abuse limits, `status` and `forget` | Done (v0.11.0) |
+| Copies between a person's mailbox servers, replace a lost one | Done (v0.11.0) |
 | Scheduled backups to OpenDAL destinations (S3, SFTP, WebDAV…) | Done (v0.11.0) |
 | Community servers | Phase 5: Communities |
 | Push relay | Phase 6: Mobile |
@@ -53,7 +53,8 @@ cargo run -p selfchat-server -- --data-dir ./data run
 cargo run -p selfchat-server -- --data-dir ./data pair --public-url http://<this machine>:7480
 ```
 
-See [docs/personal-node.md](docs/personal-node.md) for installing on a server.
+See [docs/mailbox-server.md](docs/mailbox-server.md) for installing a mailbox
+server.
 
 ## API
 
