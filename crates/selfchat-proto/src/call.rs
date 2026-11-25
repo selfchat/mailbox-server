@@ -15,6 +15,37 @@
 //!
 //! iroh connects the two devices directly when it can and through a relay
 //! when it can't; the call works the same either way.
+//!
+//! ## Group calls, from 0.23
+//!
+//! A call in a group is a mesh: every device in it has its own call
+//! connection, as above, to every other one, at most [`MAX_GROUP_CALL`]
+//! people. Each sends its voice, encoded once, on every connection.
+//!
+//! 1. The caller sends [`Request::Ring`](crate::dm::Request::Ring) with the
+//!    group's chat id to every device of every other member. The receiver
+//!    checks the chat is a group and the caller is in it.
+//! 2. Ringing and answering work as for a direct call, except that each
+//!    *person*'s first device to answer gets [`Answered::Joined`]: several
+//!    people answer the same call. Their other devices stop ringing.
+//! 3. [`Answered::Joined`] lists the devices already in the call. The new
+//!    device connects to each of them and sends the same [`Answer`] frame
+//!    with the same call id. A device in the call takes an [`Answer`] for
+//!    its call from any member of the group, whether or not it rang them,
+//!    and replies [`Answered::Joined`] too. Members who didn't answer the
+//!    ring (or weren't ringing) join late the same way, through anyone in
+//!    the call, using the call id from [`AppMessage::GroupCall`](crate::dm::AppMessage::GroupCall).
+//! 4. Two devices that connect to each other at once keep the connection
+//!    opened by the device whose id sorts first, and close the other with
+//!    [`HANG_UP`].
+//! 5. A device in a call with [`MAX_GROUP_CALL`] people already replies
+//!    [`Answered::Full`].
+//! 6. Hanging up closes all of a device's call connections; the call goes on
+//!    for the others. Whoever is in the call sends
+//!    [`AppMessage::GroupCall`](crate::dm::AppMessage::GroupCall) in the
+//!    group when someone joins or leaves, so every device shows who's in it.
+//!    The last one to leave sends it with nobody in the call, then
+//!    [`AppMessage::Call`](crate::dm::AppMessage::Call) for the record.
 
 use serde::{Deserialize, Serialize};
 
@@ -35,6 +66,10 @@ pub const HANG_UP: u32 = 0;
 /// Close code when the call couldn't go on (no audio for too long).
 pub const LOST: u32 = 1;
 
+/// The most people in one group call. A mesh doesn't scale past this:
+/// larger calls are for community voice rooms.
+pub const MAX_GROUP_CALL: usize = 5;
+
 /// Largest Opus payload in one packet. Far above what 20 ms of voice needs,
 /// and small enough for a datagram through a relay.
 pub const MAX_PAYLOAD: usize = 1000;
@@ -50,14 +85,32 @@ pub struct Answer {
     pub call: String,
 }
 
-/// The caller's reply to an [`Answer`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// The reply to an [`Answer`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum Answered {
     /// You have the call. Audio starts now.
     Ok,
     /// The call is over, or another device answered first.
     Gone,
+    /// From 0.23, in a group call: you're in. Audio starts now. `devices`
+    /// are the others already in the call (not counting you and the device
+    /// replying): connect to each of them too.
+    Joined { devices: Vec<CallDevice> },
+    /// From 0.23: the group call already has [`MAX_GROUP_CALL`] people.
+    Full,
+}
+
+/// A device in a group call, so a new device can connect to it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CallDevice {
+    /// The device's certificate: which device and whose it is.
+    pub cert: DeviceCert,
+    /// Where it was reached, as iroh addresses, so connecting doesn't wait
+    /// for a lookup. May be empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub addrs: Vec<String>,
 }
 
 /// The kind byte that starts an [`AudioPacket`].
@@ -125,6 +178,17 @@ mod tests {
         let frame = encode_frame(&a).unwrap();
         assert_eq!(decode_frame_body::<Answer>(&frame[4..]).unwrap(), a);
         assert_eq!(serde_json::to_string(&Answered::Gone).unwrap(), r#"{"type":"gone"}"#);
+    }
+
+    #[test]
+    fn group_call_replies_are_framed_json() {
+        let cert = RecoveryWords::generate().identity().certify(&DeviceKey::generate(), 1);
+        let joined = Answered::Joined { devices: vec![CallDevice { cert, addrs: vec!["1.2.3.4:5".into()] }] };
+        let frame = encode_frame(&joined).unwrap();
+        assert_eq!(decode_frame_body::<Answered>(&frame[4..]).unwrap(), joined);
+        assert_eq!(serde_json::to_string(&Answered::Full).unwrap(), r#"{"type":"full"}"#);
+        // Replies from 0.20 still read.
+        assert_eq!(serde_json::from_str::<Answered>(r#"{"type":"ok"}"#).unwrap(), Answered::Ok);
     }
 
     #[test]
