@@ -14,12 +14,13 @@ permissions:
   contents: write
   packages: write
 
-# Jobs run on the machine CI uses (the CI_RUNNER repository variable), so
-# releases don't depend on GitHub-hosted minutes; GitHub's runner if unset.
+# Jobs run on GitHub's runners only: a fresh machine each time, never the
+# one pull request checks run on (CI_RUNNER), since they hold the deploy
+# key for selfchat/server-releases and a token that writes packages.
 jobs:
   api-types:
     name: Publish @selfchat/server-api
-    runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
+    runs-on: ubuntu-latest
     env:
       TAG: ${{ inputs.tag || github.ref_name }}
     steps:
@@ -42,11 +43,9 @@ jobs:
   release:
     name: GitHub release
     if: github.event_name == 'push'
-    runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      # A self-hosted runner may not have gh; GitHub's machines do.
-      - run: command -v gh >/dev/null || (sudo -E apt-get update && sudo -E apt-get install -y gh)
       - run: gh release create "$GITHUB_REF_NAME" --generate-notes --title "selfchat-server $GITHUB_REF_NAME"
         env:
           GH_TOKEN: ${{ github.token }}
@@ -64,7 +63,7 @@ jobs:
   public:
     name: Publish to selfchat/server-releases
     if: github.event_name == 'push'
-    runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
+    runs-on: ubuntu-latest
     steps:
       - name: Push the server tag to selfchat/server-releases
         env:
@@ -75,10 +74,11 @@ jobs:
           key="$RUNNER_TEMP/server-releases-key"
           # Gone even if a later line fails: the runner may be a machine of ours.
           trap 'rm -f "$key"' EXIT
+          umask 077
           printf '%s\n' "$DEPLOY_KEY" > "$key"
-          chmod 600 "$key"
-          ssh-keyscan github.com > "$RUNNER_TEMP/known_hosts" 2>/dev/null
-          export GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o UserKnownHostsFile=$RUNNER_TEMP/known_hosts"
+          # GitHub's published SSH host key, not whatever answers.
+          echo 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' > "$RUNNER_TEMP/known_hosts"
+          export GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o UserKnownHostsFile=$RUNNER_TEMP/known_hosts -o StrictHostKeyChecking=yes"
           git clone --depth 1 git@github.com:selfchat/server-releases.git "$RUNNER_TEMP/server-releases"
           cd "$RUNNER_TEMP/server-releases"
           git config user.name "github-actions[bot]"
