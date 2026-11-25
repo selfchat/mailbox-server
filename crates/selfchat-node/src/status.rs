@@ -124,7 +124,7 @@ impl Node {
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
-        tracing::info!("unpaired a device");
+        tracing::info!("forgot a device");
         Ok(found.device.clone())
     }
 }

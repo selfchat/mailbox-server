@@ -1,12 +1,12 @@
-//! selfchat-server: one binary for personal nodes and community servers.
+//! selfchat-server: one binary for mailbox servers and community servers.
 //!
 //! ```text
-//! selfchat-server run                 start (personal node mode for now)
-//! selfchat-server pair                show a QR code to pair the app
+//! selfchat-server run                 start (a mailbox server for now)
+//! selfchat-server pair                show a pairing link and QR code for the app
 //! selfchat-server init-key            make the storage key file
-//! selfchat-server mailbox show        who this server holds mail for
+//! selfchat-server mailbox show        who this mailbox holds mail for
 //! selfchat-server status              devices, mail waiting, disk
-//! selfchat-server unpair <device>     forget a device
+//! selfchat-server forget <device>     forget a device
 //! selfchat-server backup now|list|test-restore|restore
 //! selfchat-server migrate --to postgres
 //! ```
@@ -31,7 +31,7 @@ use selfchat_proto::setup::SetupToken;
 use tower_http::trace::TraceLayer;
 
 #[derive(Parser)]
-#[command(version, about = "selfchat personal node and community server")]
+#[command(version, about = "selfchat mailbox server and community server")]
 struct Cli {
     /// Where the server keeps its data.
     #[arg(long, global = true, env = "SELFCHAT_DATA_DIR", default_value = default_data_dir())]
@@ -47,7 +47,7 @@ struct Cli {
     #[arg(long, global = true, env = "SELFCHAT_STORAGE_KEY_FILE", default_value = default_key_file())]
     storage_key_file: PathBuf,
 
-    /// Settings file (TOML). Read if it's there; see docs/personal-node.md.
+    /// Settings file (TOML). Read if it's there; see docs/mailbox-server.md.
     #[arg(long, global = true, env = "SELFCHAT_CONFIG")]
     config: Option<PathBuf>,
 
@@ -68,7 +68,7 @@ struct Cli {
 enum Command {
     /// Start the server.
     Run(RunArgs),
-    /// Make a one-time pairing code and show it as a QR code for the app.
+    /// Make a one-time pairing link and show it, with a QR code, for the app.
     Pair(PairArgs),
     /// Make the storage key file if there isn't one yet, and say where it is.
     InitKey,
@@ -76,11 +76,13 @@ enum Command {
     Status,
     /// Forget a device: it can't collect mail or backups until it pairs
     /// again. Give its id, or the start of it shown by `status`.
-    Unpair { device: String },
+    // `unpair` is its old name, which keeps working.
+    #[command(alias = "unpair")]
+    Forget { device: String },
     /// Back up the whole server, list backups, or check one restores.
     #[command(subcommand)]
     Backup(BackupCommand),
-    /// Who this server holds mail for, limits and keep-for.
+    /// Who this mailbox holds mail for, limits and keep-for.
     #[command(subcommand)]
     Mailbox(mailbox::MailboxCommand),
     /// Move a community server to another database.
@@ -118,10 +120,11 @@ struct RunArgs {
     #[arg(long, env = "SELFCHAT_LISTEN", default_value = "0.0.0.0:7480")]
     listen: SocketAddr,
 
-    #[arg(long, value_enum, env = "SELFCHAT_MODE", default_value = "personal-node")]
+    /// What to run.
+    #[arg(long, value_enum, env = "SELFCHAT_MODE", default_value = "mailbox")]
     mode: RunMode,
 
-    /// Largest file the node keeps, in megabytes.
+    /// Largest file the mailbox keeps, in megabytes.
     #[arg(long, env = "SELFCHAT_MAX_FILE_MB", default_value_t = 2048)]
     max_file_mb: u64,
 
@@ -129,9 +132,9 @@ struct RunArgs {
     #[arg(long, env = "SELFCHAT_NO_IROH")]
     no_iroh: bool,
 
-    /// A setup token from the app (Settings › Mailbox › Add a server
-    /// that's always on). The node connects to that device and pairs with
-    /// it, with no `pair` step.
+    /// The setup token in the app's setup command (Settings › Mailbox ›
+    /// Add a mailbox server). The mailbox server connects to that device and
+    /// pairs with it, with no `pair` step.
     #[arg(long, env = "SELFCHAT_SETUP", hide_env_values = true)]
     setup: Option<String>,
 
@@ -196,15 +199,21 @@ async fn start_relay(args: &RunArgs, data_dir: &std::path::Path) -> Result<Optio
 #[derive(clap::Args)]
 struct PairArgs {
     /// The address the app should use to reach this server, e.g.
-    /// https://node.example.com. Defaults to this machine on port 7480.
+    /// https://mailbox.example.com. Defaults to this machine on port 7480.
     #[arg(long, env = "SELFCHAT_PUBLIC_URL")]
     public_url: Option<String>,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
 enum RunMode {
-    PersonalNode,
-    CommunityServer,
+    /// A mailbox server.
+    // `personal-node` and `community-server` are the old names, still accepted.
+    #[value(alias = "personal-node")]
+    Mailbox,
+    /// A community server.
+    #[value(alias = "community-server")]
+    Community,
+    /// A mailbox server and a community server.
     Both,
 }
 
@@ -275,10 +284,10 @@ async fn status(node: &Node) -> Result<()> {
     let s = node.status_local().await?;
     println!("selfchat-server {}", s.version);
     if let Some(name) = &s.name {
-        println!("Name: {name}");
+        println!("Mailbox name: {name}");
     }
     if let Some(id) = &s.node_id {
-        println!("Node id: {id}");
+        println!("Mailbox id: {id}");
     }
     if s.devices.is_empty() {
         println!("
@@ -358,7 +367,7 @@ async fn main() -> Result<()> {
     let mut cli = Cli::parse();
     let command = cli.command.take().unwrap_or(Command::Run(RunArgs {
         listen: "0.0.0.0:7480".parse().unwrap(),
-        mode: RunMode::PersonalNode,
+        mode: RunMode::Mailbox,
         max_file_mb: 2048,
         no_iroh: false,
         setup: None,
@@ -388,10 +397,10 @@ async fn main() -> Result<()> {
             }
         }
         Command::Status => status(&open_node(&cli, None).await?).await,
-        Command::Unpair { device } => {
+        Command::Forget { device } => {
             let node = open_node(&cli, None).await?;
             match node.unpair(&device).await {
-                Ok(id) => println!("Forgot device {}. It can pair again with a new code.", short(&id)),
+                Ok(id) => println!("Forgot device {}. It can pair again with a new pairing link.", short(&id)),
                 Err(selfchat_node::NodeError::NotFound) => {
                     bail!("No single paired device starts with \"{device}\". Run `selfchat-server status` to see them.")
                 }
@@ -408,7 +417,7 @@ async fn main() -> Result<()> {
             Ok(())
         }
         Command::Migrate { to: Database::Postgres } => {
-            bail!("Moving to PostgreSQL arrives with community servers (Phase 5: Spaces). Personal nodes always use SQLite.")
+            bail!("Moving to PostgreSQL arrives with community servers (Phase 5: Communities). Mailbox servers always use SQLite.")
         }
     }
 }
@@ -428,8 +437,8 @@ async fn open_node(cli: &Cli, run: Option<&RunArgs>) -> Result<Node> {
 
 async fn run(cli: &Cli, args: RunArgs) -> Result<()> {
     let data_dir = cli.data_dir.clone();
-    if !matches!(args.mode, RunMode::PersonalNode) {
-        bail!("Community server mode arrives in Phase 5: Spaces. Run with --mode personal-node for now.");
+    if !matches!(args.mode, RunMode::Mailbox) {
+        bail!("Community server mode arrives in Phase 5: Communities. Run with --mode mailbox for now.");
     }
     let node = open_node(cli, Some(&args)).await?;
     let config = load_config(cli)?;
@@ -465,14 +474,14 @@ async fn run(cli: &Cli, args: RunArgs) -> Result<()> {
 
     let setup = match args.setup.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(s) => Some(SetupToken::decode(s).context(
-            "SELFCHAT_SETUP isn't a setup token. Copy the whole command again from the app",
+            "SELFCHAT_SETUP isn't a setup token. Copy the whole setup command again from the app",
         )?),
         None => None,
     };
 
     // The built-in relay, if any, runs until the server stops.
     let _relay_server;
-    // Reachable over iroh by the node's key: no domain or open port needed.
+    // Reachable over iroh by the mailbox's own key: no domain or open port needed.
     let iroh = if args.no_iroh {
         _relay_server = None;
         None
@@ -488,7 +497,7 @@ async fn run(cli: &Cli, args: RunArgs) -> Result<()> {
         if let Some(token) = setup {
             iroh.start_setup(token).await?;
         } else if !node.is_paired().await? {
-            // So a node in Docker can be paired from its logs, without
+            // So a mailbox server in Docker can be paired from its logs, without
             // `docker exec`. Wait briefly for the relay, so pairing is fast.
             for _ in 0..20 {
                 if node.meta(selfchat_node::iroh_api::META_RELAY).await?.is_some() {
@@ -512,7 +521,7 @@ async fn run(cli: &Cli, args: RunArgs) -> Result<()> {
     let listener = tokio::net::TcpListener::bind(args.listen)
         .await
         .with_context(|| format!("couldn't listen on {}. Is something else using that port?", args.listen))?;
-    tracing::info!(data = %data_dir.display(), "personal node listening on {}", args.listen);
+    tracing::info!(data = %data_dir.display(), "mailbox server listening on {}", args.listen);
     axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
         .with_graceful_shutdown(async {
             let _ = tokio::signal::ctrl_c().await;
@@ -534,11 +543,11 @@ async fn pair(cli: &Cli, args: PairArgs) -> Result<()> {
     Ok(())
 }
 
-/// Makes a pairing code and prints its QR code and link. Returns the relay
-/// the link names, if the node knew one.
+/// Makes a pairing code and prints the pairing link holding it, with its QR
+/// code. Returns the relay the link names, if the mailbox knew one.
 async fn print_pairing(node: &Node, public_url: Option<String>) -> Result<Option<String>> {
     let code = node.new_pairing_code().await?;
-    // The node's iroh id comes from its key; the running server records its
+    // The mailbox's iroh id comes from its key; the running server records its
     // relay so the app's first connection is fast.
     let node_id = iroh::SecretKey::from_bytes(&node.node_secret().await?).public();
     let node_id = selfchat_node::iroh_api::id_string(&node_id);
@@ -557,9 +566,34 @@ async fn print_pairing(node: &Node, public_url: Option<String>) -> Result<Option
         .light_color(Dense1x2::Dark)
         .quiet_zone(true)
         .build();
-    println!("\nIn the selfchat app, open Settings › Mailbox › Add a server that's always on, and paste the link below (or scan this code on a phone):\n");
+    println!("\nIn the selfchat app, open Settings › Mailbox › Add a mailbox server, choose Pairing link, and paste the link below (or scan this code on a phone):\n");
     println!("{qr}");
     println!("Or paste this link:\n  {link}\n");
-    println!("Pairing code {code} works once, for the next 15 minutes.");
+    println!("The link works once, for the next 15 minutes (code {code}).");
     Ok(relay)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_and_new_names_both_work() {
+        let mode = |value: &str| match Cli::try_parse_from(["selfchat-server", "run", "--mode", value]).map(|c| c.command) {
+            Ok(Some(Command::Run(args))) => Some(args.mode),
+            _ => None,
+        };
+        for value in ["mailbox", "personal-node"] {
+            assert!(matches!(mode(value), Some(RunMode::Mailbox)), "{value}");
+        }
+        for value in ["community", "community-server"] {
+            assert!(matches!(mode(value), Some(RunMode::Community)), "{value}");
+        }
+        assert!(matches!(mode("both"), Some(RunMode::Both)));
+        assert!(mode("node").is_none());
+        for name in ["forget", "unpair"] {
+            let cli = Cli::try_parse_from(["selfchat-server", name, "3fQ9xK"]).unwrap();
+            assert!(matches!(cli.command, Some(Command::Forget { device }) if device == "3fQ9xK"), "{name}");
+        }
+    }
 }

@@ -51,17 +51,17 @@ const META_SHARE_GIFS: &str = "share_gifs";
 pub enum NodeError {
     #[error("Not found.")]
     NotFound,
-    #[error("This device isn't paired with this personal node.")]
+    #[error("This device isn't paired with this mailbox.")]
     NotPaired,
     #[error("This device's certificate isn't valid.")]
     BadCert,
-    #[error("This personal node doesn't hold messages for that person.")]
+    #[error("This mailbox doesn't hold messages for that person.")]
     UnknownRecipient,
-    #[error("That pairing code is wrong or has expired. Make a new one with `selfchat-server pair`.")]
+    #[error("That pairing link is wrong or has expired. Make a new one with `selfchat-server pair`.")]
     BadPairingCode,
-    #[error("This personal node is full for this person. Messages arrive again once space frees up.")]
+    #[error("This mailbox is full for this person. Messages arrive again once space frees up.")]
     Full,
-    #[error("This file is larger than this personal node allows.")]
+    #[error("This file is larger than this mailbox allows.")]
     TooLarge,
     #[error("The file didn't match its hash, so it was rejected.")]
     HashMismatch,
@@ -72,7 +72,7 @@ pub enum NodeError {
     GifService,
     #[error("A mailbox name can be at most 64 characters.")]
     BadName,
-    #[error("This personal node can't do that yet. Update it to the latest version.")]
+    #[error("This mailbox can't do that yet. Update it to the latest version.")]
     Unsupported,
     #[error("Too many requests. Wait a minute and try again.")]
     RateLimited,
@@ -232,7 +232,7 @@ impl Node {
         sqlx::migrate!("../../migrations/sqlite").run(&db).await?;
         let vault = Vault::new(cfg.storage_key.as_ref());
         if vault.unkeyed {
-            tracing::warn!("no storage key set: the node's data folder isn't encrypted at rest");
+            tracing::warn!("no storage key set: the mailbox's data folder isn't encrypted at rest");
         }
         let limiter = limits::Limiter::new(cfg.rate_limits);
         #[cfg(feature = "gifs")]

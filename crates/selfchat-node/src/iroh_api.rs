@@ -93,7 +93,7 @@ impl NodeEndpoint {
         }
         let endpoint = builder.bind().await.map_err(|e| io(&e))?;
         node.set_meta(META_NODE_ID, &id_string(&endpoint.id())).await?;
-        tracing::info!(node_id = %id_string(&endpoint.id()), "personal node reachable over iroh");
+        tracing::info!(mailbox_id = %id_string(&endpoint.id()), "mailbox reachable over iroh");
 
         let node = Arc::new(node);
         let mut tasks = vec![tokio::spawn(accept_loop(endpoint.clone(), node.clone()))];
@@ -105,7 +105,7 @@ impl NodeEndpoint {
                 for sibling in n.siblings().await.unwrap_or_default() {
                     let Some(id) = IdentityId::decode(&sibling).and_then(|i| EndpointId::from_bytes(&i.0).ok()) else { continue };
                     if let Err(e) = sync_with(&ep, &n, EndpointAddr::from(id)).await {
-                        tracing::debug!(error = %e, "couldn't copy from a sibling node");
+                        tracing::debug!(error = %e, "couldn't copy from a sibling mailbox");
                     }
                 }
             }
@@ -473,7 +473,7 @@ pub async fn handle(node: &Node, remote: &str, req: NodeRequest) -> NodeResponse
     result.unwrap_or_else(|e| {
         let retry = matches!(e, NodeError::Db(_) | NodeError::Io(_) | NodeError::Full);
         if retry {
-            tracing::warn!(error = %e, "node request failed");
+            tracing::warn!(error = %e, "mailbox request failed");
         }
         NodeResponse::Error { message: e.to_string(), retry, code: e.code() }
     })

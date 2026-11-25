@@ -51,7 +51,7 @@ impl From<NodeError> for ApiError {
             NodeError::HashMismatch | NodeError::BadName | NodeError::Proto(_) | NodeError::BadUpload(_) => StatusCode::BAD_REQUEST,
             NodeError::Db(_) | NodeError::Migrate(_) | NodeError::Io(_) | NodeError::WrongKey | NodeError::Sealed => {
                 tracing::error!(error = %e, "request failed");
-                return Self(StatusCode::INTERNAL_SERVER_ERROR, "Something went wrong on the personal node.".into());
+                return Self(StatusCode::INTERNAL_SERVER_ERROR, "Something went wrong on the mailbox.".into());
             }
         };
         Self(status, e.to_string())
