@@ -10,6 +10,10 @@ on:
   # The static release builds, by hand. Tags build them in release.yml.
   workflow_dispatch:
 
+# Pull requests run their own code: they get read access only.
+permissions:
+  contents: read
+
 # A new push to a pull request cancels its run still in progress.
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
@@ -17,11 +21,13 @@ concurrency:
 
 # Tests and the privacy check run on the machine CI_RUNNER names (a
 # JSON label or list of labels, e.g. ["self-hosted","ARM64"]), or on
-# GitHub's runners when it's unset. Release builds stay on GitHub's.
+# GitHub's runners when it's unset. Pull requests from forks always run on
+# GitHub's runners, never our own machine. Releases (release.yml) run only
+# on GitHub's runners, so they never share a machine with pull request code.
 jobs:
   test:
     name: Tests
-    runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
@@ -41,7 +47,7 @@ jobs:
 
   privacy:
     name: Privacy check
-    runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable

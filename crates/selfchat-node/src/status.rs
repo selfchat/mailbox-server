@@ -5,7 +5,6 @@ use std::path::Path;
 
 use selfchat_proto::api::{DeviceStatus, NodeStatus};
 use selfchat_proto::identity::DeviceCert;
-use selfchat_proto::mailbox::OwnerCommand;
 use sqlx::Row;
 
 use crate::{Node, NodeError, Result};
@@ -44,13 +43,25 @@ impl Node {
                 waiting: r.get::<i64, _>(5) as u64,
             });
         }
-        let count = |sql: &'static str| async move {
-            let r = sqlx::query(sql).fetch_one(self.db()).await?;
+        // An owner sees only their own use: their mail and the inboxes they
+        // hold mail for, their files and their backups. The CLI sees it all.
+        let count = |sql: &'static str, owner: Option<String>| async move {
+            let r = sqlx::query(sql).bind(owner).fetch_one(self.db()).await?;
             Ok::<_, NodeError>((r.get::<i64, _>(0) as u64, r.get::<i64, _>(1) as u64))
         };
-        let (mail_waiting, mail_bytes) = count("SELECT COUNT(*), COALESCE(SUM(size), 0) FROM mail").await?;
-        let (files, file_bytes) = count("SELECT COUNT(*), COALESCE(SUM(size), 0) FROM blobs").await?;
-        let (backups, backup_bytes) = count("SELECT COUNT(*), COALESCE(SUM(size), 0) FROM backups").await?;
+        let (mut mail_waiting, mut mail_bytes) =
+            count("SELECT COUNT(*), COALESCE(SUM(size), 0) FROM mail WHERE ?1 IS NULL OR slot = ?1", owner.map(str::to_owned)).await?;
+        if let Some(owner) = owner {
+            for slot in self.inbox_slots_of(owner).await? {
+                let (n, b) = count("SELECT COUNT(*), COALESCE(SUM(size), 0) FROM mail WHERE slot = ?1", Some(slot)).await?;
+                mail_waiting += n;
+                mail_bytes += b;
+            }
+        }
+        let (files, file_bytes) =
+            count("SELECT COUNT(*), COALESCE(SUM(size), 0) FROM blobs WHERE ?1 IS NULL OR owner = ?1", owner.map(str::to_owned)).await?;
+        let (backups, backup_bytes) =
+            count("SELECT COUNT(*), COALESCE(SUM(size), 0) FROM backups WHERE ?1 IS NULL OR owner = ?1", owner.map(str::to_owned)).await?;
         let dir = self.config().data_dir.clone();
         let disk_used = tokio::task::spawn_blocking(move || folder_size(&dir)).await.unwrap_or(0);
         Ok(NodeStatus {
@@ -78,10 +89,16 @@ impl Node {
     /// with a code; its key packages are dropped, and mail no longer waits
     /// for it. Returns the full id.
     pub async fn unpair(&self, device: &str) -> Result<String> {
+        self.unpair_for(None, device).await
+    }
+
+    /// [`Self::unpair`], among `owner`'s (a tag's) devices only, or every
+    /// owner's with None.
+    pub(crate) async fn unpair_for(&self, owner: Option<&str>, device: &str) -> Result<String> {
         if device.len() < 6 {
             return Err(NodeError::NotFound);
         }
-        let all = self.status_local().await?.devices;
+        let all = self.status_for(owner).await?.devices;
         let mut matches = all.iter().filter(|d| d.device.starts_with(device));
         let (Some(found), None) = (matches.next(), matches.next()) else {
             return Err(NodeError::NotFound);
@@ -109,13 +126,6 @@ impl Node {
         tx.commit().await?;
         tracing::info!("unpaired a device");
         Ok(found.device.clone())
-    }
-
-    pub(crate) async fn apply_unpair(&self, cmd: &OwnerCommand) -> Result<()> {
-        if let OwnerCommand::Unpair { device } = cmd {
-            self.unpair(device).await?;
-        }
-        Ok(())
     }
 }
 

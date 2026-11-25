@@ -84,10 +84,14 @@ impl Node {
 
     // Owner commands -----------------------------------------------------------
 
-    /// Checks and applies a command from one of the owner's devices.
+    /// Checks and applies a command from one of the owner's devices. On a
+    /// server several people share, it acts only on that owner's own
+    /// inboxes, devices and files; settings for the whole server are the
+    /// first owner's.
     pub async fn owner_command(&self, signed: &SignedCommand) -> Result<()> {
         let cmd = signed.verify(&self.node_id().await?, now_ms()).map_err(NodeError::Auth)?;
-        self.authorize(&signed.cert).await?;
+        let identity = self.authorize(&signed.cert).await?;
+        let owner = self.owner_tag(&identity);
         let taken = sqlx::query("UPDATE devices SET last_command_at = ? WHERE tag = ? AND last_command_at < ?")
             .bind(signed.at)
             .bind(self.device_tag(&signed.cert.device))
@@ -98,22 +102,46 @@ impl Node {
         if taken != 1 {
             return Err(NodeError::Replayed);
         }
-        self.apply_command(&cmd).await
+        self.apply_command_as(Some(&owner), &cmd).await
     }
 
     /// Applies a command without a signature: for the server's own CLI,
-    /// which already has the data folder and its key.
+    /// which already has the data folder and its key, and may change
+    /// anything.
     pub async fn apply_command(&self, cmd: &OwnerCommand) -> Result<()> {
+        self.apply_command_as(None, cmd).await
+    }
+
+    /// Applies a command for `owner` (a tag), or for the server itself
+    /// with None.
+    async fn apply_command_as(&self, owner: Option<&str>, cmd: &OwnerCommand) -> Result<()> {
+        // Settings for the whole server: the first owner's to change.
+        if matches!(
+            cmd,
+            OwnerCommand::SetLimits { .. }
+                | OwnerCommand::SetSiblings { .. }
+                | OwnerCommand::SetName { .. }
+                | OwnerCommand::ShareGifs { .. }
+        ) {
+            if let Some(owner) = owner {
+                if !self.is_first_owner(owner).await? {
+                    return Err(NodeError::NotAllowed);
+                }
+            }
+        }
         match cmd {
-            OwnerCommand::Hold { rule } => self.hold(rule).await,
+            OwnerCommand::Hold { rule } => self.hold(owner, rule).await,
             OwnerCommand::Release { inbox } => {
                 let slot = self.inbox_slot(inbox);
+                self.require_own_inbox(owner, &slot).await?;
                 sqlx::query("DELETE FROM mail WHERE slot = ?").bind(&slot).execute(self.db()).await?;
                 sqlx::query("DELETE FROM inboxes WHERE slot = ?").bind(&slot).execute(self.db()).await?;
                 Ok(())
             }
             OwnerCommand::Clear { inbox } => {
-                sqlx::query("DELETE FROM mail WHERE slot = ?").bind(self.inbox_slot(inbox)).execute(self.db()).await?;
+                let slot = self.inbox_slot(inbox);
+                self.require_own_inbox(owner, &slot).await?;
+                sqlx::query("DELETE FROM mail WHERE slot = ?").bind(&slot).execute(self.db()).await?;
                 Ok(())
             }
             OwnerCommand::SetLimits { limits } => {
@@ -121,26 +149,94 @@ impl Node {
                 s.limits = limits.clone();
                 self.store_settings(&s).await
             }
-            OwnerCommand::Unpair { .. } => self.apply_unpair(cmd).await,
+            OwnerCommand::Unpair { device } => self.unpair_for(owner, device).await.map(|_| ()),
             OwnerCommand::SetSiblings { nodes } => self.set_siblings(nodes).await,
-            OwnerCommand::FileRecipients { id, devices } => self.set_file_recipients(id, *devices).await,
-            OwnerCommand::DropFile { id } => self.drop_file(id).await,
+            OwnerCommand::FileRecipients { id, devices } => {
+                self.require_own_file(owner, id).await?;
+                self.set_file_recipients(id, *devices).await
+            }
+            OwnerCommand::DropFile { id } => {
+                self.require_own_file(owner, id).await?;
+                self.drop_file(id).await
+            }
             OwnerCommand::SetName { name } => self.set_name(name.as_deref()).await,
             OwnerCommand::ShareGifs { on } => self.set_share_gifs(*on).await,
         }
     }
 
-    async fn hold(&self, rule: &InboxRule) -> Result<()> {
+    // Whose is what ---------------------------------------------------------------
+
+    /// The owner (tag) who paired first: the server-wide settings and the
+    /// siblings are theirs.
+    pub(crate) async fn first_owner(&self) -> Result<Option<String>> {
+        Ok(sqlx::query("SELECT tag FROM owners ORDER BY added_at, tag LIMIT 1")
+            .fetch_optional(self.db())
+            .await?
+            .map(|r| r.get(0)))
+    }
+
+    pub(crate) async fn is_first_owner(&self, owner: &str) -> Result<bool> {
+        Ok(self.first_owner().await?.as_deref() == Some(owner))
+    }
+
+    /// The owner (tag) of a held inbox: inboxes from before owners were
+    /// kept, or held from the command line, are the first owner's.
+    pub(crate) async fn inbox_owner(&self, slot: &str) -> Result<Option<String>> {
+        let Some(r) = sqlx::query("SELECT owner FROM inboxes WHERE slot = ?").bind(slot).fetch_optional(self.db()).await? else {
+            return Ok(None);
+        };
+        match r.get::<Option<String>, _>(0) {
+            Some(o) => Ok(Some(o)),
+            None => self.first_owner().await,
+        }
+    }
+
+    /// The held inboxes' slots that are `owner`'s.
+    pub(crate) async fn inbox_slots_of(&self, owner: &str) -> Result<Vec<String>> {
+        let first = self.is_first_owner(owner).await?;
+        Ok(sqlx::query("SELECT slot FROM inboxes WHERE owner = ?1 OR (owner IS NULL AND ?2)")
+            .bind(owner)
+            .bind(first)
+            .fetch_all(self.db())
+            .await?
+            .into_iter()
+            .map(|r| r.get(0))
+            .collect())
+    }
+
+    async fn require_own_inbox(&self, owner: Option<&str>, slot: &str) -> Result<()> {
+        let Some(owner) = owner else { return Ok(()) };
+        match self.inbox_owner(slot).await? {
+            Some(o) if o != owner => Err(NodeError::NotAllowed),
+            _ => Ok(()),
+        }
+    }
+
+    async fn require_own_file(&self, owner: Option<&str>, hash: &str) -> Result<()> {
+        let Some(owner) = owner else { return Ok(()) };
+        let tag = self.vault().tag("blob", hash);
+        match sqlx::query("SELECT owner FROM blobs WHERE tag = ?").bind(&tag).fetch_optional(self.db()).await? {
+            Some(r) if r.get::<String, _>(0) != owner => Err(NodeError::NotAllowed),
+            Some(_) => Ok(()),
+            None => Err(NodeError::NotFound),
+        }
+    }
+
+    async fn hold(&self, owner: Option<&str>, rule: &InboxRule) -> Result<()> {
         if !inbox::valid_id(&rule.inbox) {
             return Err(NodeError::Proto(selfchat_proto::Error::BadEnvelope));
         }
+        let slot = self.inbox_slot(&rule.inbox);
+        // Someone else already holds mail for this inbox here: theirs stays.
+        self.require_own_inbox(owner, &slot).await?;
         sqlx::query(
-            "INSERT INTO inboxes (slot, rule, added_at) VALUES (?, ?, ?)
+            "INSERT INTO inboxes (slot, rule, added_at, owner) VALUES (?, ?, ?, ?)
              ON CONFLICT(slot) DO UPDATE SET rule = excluded.rule",
         )
-        .bind(self.inbox_slot(&rule.inbox))
+        .bind(&slot)
         .bind(self.vault().seal_json(rule))
         .bind(now_ms())
+        .bind(owner)
         .execute(self.db())
         .await?;
         Ok(())
@@ -236,21 +332,43 @@ impl Node {
 
     // The owner's view -----------------------------------------------------------
 
-    /// What's held, for which inbox, and how much. Owners only.
+    /// What's held, for which inbox, and how much. Owners only, and each
+    /// sees only the inboxes they hold mail for and what that uses.
     pub async fn mailbox_status(&self, cert: &DeviceCert) -> Result<MailboxStatus> {
-        self.authorize(cert).await?;
-        self.mailbox_status_local().await
+        let identity = self.authorize(cert).await?;
+        self.mailbox_status_for(Some(&self.owner_tag(&identity))).await
     }
 
-    /// [`Self::mailbox_status`] for the server's own CLI.
+    /// [`Self::mailbox_status`] for the server's own CLI: everyone's.
     pub async fn mailbox_status_local(&self) -> Result<MailboxStatus> {
-        let settings = self.mailbox_settings().await?;
+        self.mailbox_status_for(None).await
+    }
+
+    /// The allow-list and settings as `owner` (a tag) may see them: their
+    /// own inboxes, and the siblings only for the first owner. Everything
+    /// with None.
+    pub(crate) async fn mailbox_settings_for(&self, owner: Option<&str>) -> Result<MailboxSettings> {
+        let mut settings = self.mailbox_settings().await?;
+        if let Some(owner) = owner {
+            let mine = self.inbox_slots_of(owner).await?;
+            settings.inboxes.retain(|r| mine.contains(&self.inbox_slot(&r.inbox)));
+            if !self.is_first_owner(owner).await? {
+                settings.siblings.clear();
+            }
+        }
+        Ok(settings)
+    }
+
+    async fn mailbox_status_for(&self, owner: Option<&str>) -> Result<MailboxStatus> {
+        let settings = self.mailbox_settings_for(owner).await?;
         let mut inboxes = Vec::new();
+        let mut own_bytes = 0u64;
         for rule in settings.inboxes {
             let r = sqlx::query("SELECT COUNT(*), COALESCE(SUM(size), 0), MIN(received_at) FROM mail WHERE slot = ?")
                 .bind(self.inbox_slot(&rule.inbox))
                 .fetch_one(self.db())
                 .await?;
+            own_bytes += r.get::<i64, _>(1) as u64;
             inboxes.push(InboxStatus {
                 rule,
                 messages: r.get::<i64, _>(0) as u64,
@@ -258,8 +376,12 @@ impl Node {
                 oldest: r.get(2),
             });
         }
-        let bytes: i64 = sqlx::query("SELECT COALESCE(SUM(size), 0) FROM mail").fetch_one(self.db()).await?.get(0);
-        Ok(MailboxStatus { limits: settings.limits, inboxes, siblings: settings.siblings, bytes: bytes as u64 })
+        let bytes = match owner {
+            // Their inboxes and their own mail.
+            Some(owner) => own_bytes + self.slot_bytes(owner).await?,
+            None => sqlx::query("SELECT COALESCE(SUM(size), 0) FROM mail").fetch_one(self.db()).await?.get::<i64, _>(0) as u64,
+        };
+        Ok(MailboxStatus { limits: settings.limits, inboxes, siblings: settings.siblings, bytes })
     }
 
     /// Deletes inbox mail past its keep-for, and forgets collecting devices

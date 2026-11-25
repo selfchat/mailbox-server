@@ -10,6 +10,10 @@
 //!
 //! A node answers sync requests only from nodes its owner listed. The
 //! transport (iroh) is in [`crate::iroh_api`].
+//!
+//! On a server several people share, the siblings are the first owner's
+//! (only they can list them), so only the first owner's mail, inboxes and
+//! backups are copied, both ways.
 
 use selfchat_proto::api::BackupInfo;
 use selfchat_proto::envelope::{Envelope, Recipient};
@@ -68,14 +72,15 @@ impl Node {
         let mut out = Vec::new();
         // A first copy starts with the settings, so the allow-list is in
         // place before the mail it lets in.
+        let first = self.first_owner().await?;
         if after == 0 {
-            out.push(SyncChange::Settings { settings: self.mailbox_settings().await? });
+            out.push(SyncChange::Settings { settings: self.mailbox_settings_for(first.as_deref()).await? });
         }
         for r in rows.into_iter().take(limit as usize) {
             next = r.get::<i64, _>(0) as u64;
             let kind: String = r.get(1);
             let reference: String = r.get(2);
-            if let Some(change) = self.change(&kind, &reference).await? {
+            if let Some(change) = self.change(first.as_deref(), &kind, &reference).await? {
                 out.push(change);
             }
         }
@@ -83,17 +88,23 @@ impl Node {
     }
 
     /// What a change carries, read from the live rows. None if there's
-    /// nothing a sibling could use (gone since, or not about the owner).
-    async fn change(&self, kind: &str, reference: &str) -> Result<Option<SyncChange>> {
+    /// nothing a sibling could use (gone since, or not about `owner`, the
+    /// first owner's tag).
+    async fn change(&self, owner: Option<&str>, kind: &str, reference: &str) -> Result<Option<SyncChange>> {
+        let Some(owner) = owner else { return Ok(None) };
         Ok(match kind {
             "mail" => {
-                let Some(r) = sqlx::query("SELECT envelope, received_at FROM mail WHERE id = ?")
+                let Some(r) = sqlx::query("SELECT envelope, received_at, slot FROM mail WHERE id = ?")
                     .bind(reference)
                     .fetch_optional(self.db())
                     .await?
                 else {
                     return Ok(None);
                 };
+                let slot: String = r.get(2);
+                if slot != owner && self.inbox_owner(&slot).await?.as_deref() != Some(owner) {
+                    return Ok(None);
+                }
                 let envelope: Envelope = self.vault().open_json(&r.get::<Vec<u8>, _>(0))?;
                 Some(SyncChange::Mail { id: reference.to_owned(), envelope, received_at: r.get(1) })
             }
@@ -101,7 +112,12 @@ impl Node {
                 let Some((id, device_tag)) = reference.split_once(' ') else { return Ok(None) };
                 // Only the owners' own devices are known by id; friends'
                 // devices collect from the node they use.
-                let Some(r) = sqlx::query("SELECT cert FROM devices WHERE tag = ?").bind(device_tag).fetch_optional(self.db()).await? else {
+                let Some(r) = sqlx::query("SELECT cert FROM devices WHERE tag = ? AND owner = ?")
+                    .bind(device_tag)
+                    .bind(owner)
+                    .fetch_optional(self.db())
+                    .await?
+                else {
                     return Ok(None);
                 };
                 let cert: DeviceCert = self.vault().open_json(&r.get::<Vec<u8>, _>(0))?;
@@ -109,7 +125,10 @@ impl Node {
             }
             "removed" => Some(SyncChange::Removed { id: reference.to_owned() }),
             "backup" => {
-                let Some((owner, at)) = reference.split_once(' ') else { return Ok(None) };
+                let Some((of, at)) = reference.split_once(' ') else { return Ok(None) };
+                if of != owner {
+                    return Ok(None);
+                }
                 let at: i64 = at.parse().map_err(|_| NodeError::Sealed)?;
                 let Some(identity) = self.owner_identity(owner).await? else { return Ok(None) };
                 let Some(info) = self.backups_of(owner).await?.into_iter().find(|b| b.updated_at == at) else {
@@ -117,7 +136,7 @@ impl Node {
                 };
                 Some(SyncChange::Backup { identity, info })
             }
-            "settings" => Some(SyncChange::Settings { settings: self.mailbox_settings().await? }),
+            "settings" => Some(SyncChange::Settings { settings: self.mailbox_settings_for(Some(owner)).await? }),
             _ => None,
         })
     }
@@ -139,33 +158,47 @@ impl Node {
     /// fetch with [`Self::store_synced_backup`].
     pub async fn apply_sync(&self, from: &str, mut changes: Vec<SyncChange>) -> Result<Vec<WantedBackup>> {
         let mut wanted = Vec::new();
+        // Only the first owner's things come from their siblings.
+        let Some(first) = self.first_owner().await? else { return Ok(wanted) };
         // Settings first: the allow-list decides which mail is kept.
         changes.sort_by_key(|c| !matches!(c, SyncChange::Settings { .. }));
         for change in changes {
             match change {
-                SyncChange::Mail { id, envelope, received_at } => self.apply_mail(&id, &envelope, received_at).await?,
-                SyncChange::Acked { id, device } => self.apply_ack(&id, &device).await?,
+                SyncChange::Mail { id, envelope, received_at } => self.apply_mail(&first, &id, &envelope, received_at).await?,
+                SyncChange::Acked { id, device } => self.apply_ack(&first, &id, &device).await?,
                 SyncChange::Removed { id } => {
-                    sqlx::query("DELETE FROM mail WHERE id = ?").bind(&id).execute(self.db()).await?;
+                    let Some(r) = sqlx::query("SELECT slot FROM mail WHERE id = ?").bind(&id).fetch_optional(self.db()).await? else {
+                        continue;
+                    };
+                    let slot: String = r.get(0);
+                    if slot == first || self.inbox_owner(&slot).await?.as_deref() == Some(first.as_str()) {
+                        sqlx::query("DELETE FROM mail WHERE id = ?").bind(&id).execute(self.db()).await?;
+                    }
                 }
                 SyncChange::Backup { identity, info } => {
-                    if self.is_owner(&identity).await? {
+                    if self.owner_tag(&identity) == first && self.is_owner(&identity).await? {
                         let have = self.backups_of(&self.owner_tag(&identity)).await?.iter().any(|b| b.updated_at == info.updated_at);
                         if !have {
                             wanted.push(WantedBackup { identity, info });
                         }
                     }
                 }
-                SyncChange::Settings { settings } => self.apply_settings(from, settings).await?,
+                SyncChange::Settings { settings } => self.apply_settings(&first, from, settings).await?,
             }
         }
         Ok(wanted)
     }
 
-    async fn apply_mail(&self, id: &str, envelope: &Envelope, received_at: i64) -> Result<()> {
+    async fn apply_mail(&self, first: &str, id: &str, envelope: &Envelope, received_at: i64) -> Result<()> {
         let slot = match envelope.validate() {
-            Ok(Recipient::Identity(identity)) if self.is_owner(&identity.encode()).await? => self.owner_tag(&identity.encode()),
-            Ok(Recipient::Inbox(inbox)) if self.inbox_rule(&self.inbox_slot(&inbox)).await?.is_some() => self.inbox_slot(&inbox),
+            Ok(Recipient::Identity(identity))
+                if self.owner_tag(&identity.encode()) == first && self.is_owner(&identity.encode()).await? =>
+            {
+                self.owner_tag(&identity.encode())
+            }
+            Ok(Recipient::Inbox(inbox)) if self.inbox_owner(&self.inbox_slot(&inbox)).await?.as_deref() == Some(first) => {
+                self.inbox_slot(&inbox)
+            }
             _ => return Ok(()),
         };
         let json = serde_json::to_string(envelope).expect("envelope serializes");
@@ -180,9 +213,10 @@ impl Node {
         Ok(())
     }
 
-    async fn apply_ack(&self, id: &str, device: &str) -> Result<()> {
-        let Some(r) = sqlx::query("SELECT slot FROM mail WHERE id = ? AND slot IN (SELECT tag FROM owners)")
+    async fn apply_ack(&self, first: &str, id: &str, device: &str) -> Result<()> {
+        let Some(r) = sqlx::query("SELECT slot FROM mail WHERE id = ? AND slot = ?")
             .bind(id)
+            .bind(first)
             .fetch_optional(self.db())
             .await?
         else {
@@ -206,7 +240,7 @@ impl Node {
 
     /// Takes the owner's settings from a sibling, changing only what
     /// differs, so the nodes settle instead of copying back and forth.
-    async fn apply_settings(&self, from: &str, theirs: MailboxSettings) -> Result<()> {
+    async fn apply_settings(&self, first: &str, from: &str, theirs: MailboxSettings) -> Result<()> {
         let mut mine = self.stored_settings().await?.unwrap_or_default();
         let mut siblings = theirs.siblings.clone();
         siblings.push(from.to_owned());
@@ -221,7 +255,10 @@ impl Node {
             mine.siblings = siblings;
             self.store_settings(&mine).await?;
         }
-        let current: Vec<InboxRule> = self.inbox_rules().await?;
+        // Only the first owner's inboxes: other owners' stay as they are.
+        let mine = self.inbox_slots_of(first).await?;
+        let current: Vec<InboxRule> =
+            self.inbox_rules().await?.into_iter().filter(|r| mine.contains(&self.inbox_slot(&r.inbox))).collect();
         for rule in &theirs.inboxes {
             if !current.contains(rule) {
                 self.apply_command(&OwnerCommand::Hold { rule: rule.clone() }).await?;
