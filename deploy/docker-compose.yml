@@ -8,6 +8,10 @@ services:
     image: ghcr.io/selfchat/server:latest
     container_name: selfchat-mailbox
     restart: unless-stopped
+    # The machine's own network, so apps on the same network find the
+    # server by themselves and connect directly at once, instead of through
+    # a relay first. The server only connects out, so nothing is opened.
+    network_mode: host
     environment:
       # GIF search: put SELFCHAT_KLIPY_KEY=... in a .env file next to this one.
       SELFCHAT_KLIPY_KEY: ${SELFCHAT_KLIPY_KEY:-}
