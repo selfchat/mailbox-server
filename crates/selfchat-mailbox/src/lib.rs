@@ -151,9 +151,10 @@ pub struct NodeConfig {
     pub pairing_ttl_ms: i64,
     /// What each sender may do without being an owner, per minute.
     pub rate_limits: limits::RateLimits,
-    /// GIF search for the owners, through the mailbox. Off unless set.
+    /// GIF search for the owners, through the mailbox: one service or
+    /// both (KLIPY and GIPHY). Off when empty.
     #[cfg(feature = "gifs")]
-    pub gifs: Option<GifService>,
+    pub gifs: Vec<GifService>,
 }
 
 impl NodeConfig {
@@ -172,7 +173,7 @@ impl NodeConfig {
             pairing_ttl_ms: 15 * 60 * 1000,
             rate_limits: limits::RateLimits::default(),
             #[cfg(feature = "gifs")]
-            gifs: None,
+            gifs: Vec::new(),
         }
     }
 }
@@ -236,7 +237,7 @@ impl Node {
         }
         let limiter = limits::Limiter::new(cfg.rate_limits);
         #[cfg(feature = "gifs")]
-        let gifs = cfg.gifs.clone().map(gifs::Gifs::new);
+        let gifs = (!cfg.gifs.is_empty()).then(|| gifs::Gifs::with(cfg.gifs.clone()));
         let node = Self {
             inner: Arc::new(Inner {
                 db,
@@ -269,7 +270,7 @@ impl Node {
     }
 
     /// What this mailbox can do: [`FEATURES`], plus `"gifs"` and
-    /// `"gifs=klipy"` or `"gifs=giphy"` when it's set up with a GIF service.
+    /// `"gifs=klipy"` and/or `"gifs=giphy"` when it's set up with GIF search.
     pub fn features(&self) -> Vec<String> {
         let mut f: Vec<String> = FEATURES.iter().map(|f| f.to_string()).collect();
         if self.has_gifs() {
@@ -277,7 +278,9 @@ impl Node {
             // Which service, for the "Powered by" line (older apps ignore it).
             #[cfg(feature = "gifs")]
             if let Some(g) = self.inner.gifs.as_ref() {
-                f.push(format!("gifs={}", g.provider().name().to_lowercase()));
+                for p in g.providers() {
+                    f.push(format!("gifs={}", p.name().to_lowercase()));
+                }
             }
             if self.shares_gifs() {
                 f.push("gifsForFriends".into());

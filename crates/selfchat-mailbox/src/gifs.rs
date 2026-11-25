@@ -77,7 +77,9 @@ struct Found {
 /// A mailbox uses one for its owner and friends; an app can use one to
 /// search directly, when its user chooses that.
 pub struct Gifs {
-    service: GifService,
+    /// One or both services; with both, each search asks both and mixes
+    /// the answers.
+    services: Vec<GifService>,
     http: reqwest::Client,
     /// One id for the whole mailbox, so the service can't tell people apart.
     customer: String,
@@ -87,6 +89,11 @@ pub struct Gifs {
 
 impl Gifs {
     pub fn new(service: GifService) -> Self {
+        Self::with(vec![service])
+    }
+
+    /// Searches every service given (KLIPY and GIPHY, say) together.
+    pub fn with(services: Vec<GifService>) -> Self {
         let http = reqwest::Client::builder()
             .user_agent("selfchat-server")
             .timeout(std::time::Duration::from_secs(20))
@@ -94,7 +101,7 @@ impl Gifs {
             .build()
             .unwrap_or_default();
         Self {
-            service,
+            services,
             http,
             customer: hex::encode(rand::random::<[u8; 16]>()),
             found: Mutex::default(),
@@ -102,22 +109,44 @@ impl Gifs {
         }
     }
 
-    /// Which service this searches.
-    pub fn provider(&self) -> GifProvider {
-        self.service.provider
+    /// Which services this searches.
+    pub fn providers(&self) -> Vec<GifProvider> {
+        self.services.iter().map(|s| s.provider).collect()
     }
 
     /// GIFs for `query` (trending when empty), and the next page if any.
+    /// With more than one service, their answers are mixed one by one, and
+    /// a service that fails is left out unless they all do.
     pub async fn search(&self, query: &str, page: u32) -> Result<(Vec<Gif>, Option<u32>)> {
         let query: String = query.trim().chars().take(MAX_QUERY).collect();
         let page = page.max(1);
-        let req = match self.service.provider {
+        let answers = futures_util::future::join_all(self.services.iter().map(|s| self.search_one(s, &query, page))).await;
+        let mut lists: Vec<Vec<Gif>> = Vec::new();
+        let mut more = false;
+        let mut failed = None;
+        for a in answers {
+            match a {
+                Ok((gifs, m)) => {
+                    lists.push(gifs);
+                    more |= m;
+                }
+                Err(e) => failed = Some(e),
+            }
+        }
+        if lists.is_empty() {
+            return Err(failed.unwrap_or(NodeError::GifService));
+        }
+        Ok((mix(lists), more.then_some(page + 1)))
+    }
+
+    async fn search_one(&self, service: &GifService, query: &str, page: u32) -> Result<(Vec<Gif>, bool)> {
+        let req = match service.provider {
             GifProvider::Klipy => {
-                let base = format!("https://api.klipy.com/api/v1/{}/gifs", self.service.key);
+                let base = format!("https://api.klipy.com/api/v1/{}/gifs", service.key);
                 let req = if query.is_empty() {
                     self.http.get(format!("{base}/trending"))
                 } else {
-                    self.http.get(format!("{base}/search")).query(&[("q", query.as_str())])
+                    self.http.get(format!("{base}/search")).query(&[("q", query)])
                 };
                 req.query(&[
                     ("page", page.to_string()),
@@ -130,10 +159,10 @@ impl Gifs {
                 let req = if query.is_empty() {
                     self.http.get("https://api.giphy.com/v1/gifs/trending")
                 } else {
-                    self.http.get("https://api.giphy.com/v1/gifs/search").query(&[("q", query.as_str())])
+                    self.http.get("https://api.giphy.com/v1/gifs/search").query(&[("q", query)])
                 };
                 req.query(&[
-                    ("api_key", self.service.key.clone()),
+                    ("api_key", service.key.clone()),
                     ("limit", PER_PAGE.to_string()),
                     ("offset", ((page - 1) * PER_PAGE).to_string()),
                     ("rating", "pg-13".into()),
@@ -149,7 +178,7 @@ impl Gifs {
             .json()
             .await
             .map_err(gif_error)?;
-        let (gifs, found, more) = match self.service.provider {
+        let (gifs, found, more) = match service.provider {
             GifProvider::Klipy => parse_klipy(&body),
             GifProvider::Giphy => parse_giphy(&body),
         };
@@ -166,7 +195,7 @@ impl Gifs {
                 }
             }
         }
-        Ok((gifs, more.then_some(page + 1)))
+        Ok((gifs, more))
     }
 
     /// Part of a GIF from the searches, from `offset`, and its whole size.
@@ -271,6 +300,21 @@ fn parse_klipy(body: &serde_json::Value) -> (Vec<Gif>, Vec<(String, Found)>, boo
     (gifs, found, more)
 }
 
+/// Several services' answers as one list, taking one from each in turn.
+fn mix(lists: Vec<Vec<Gif>>) -> Vec<Gif> {
+    let mut iters: Vec<_> = lists.into_iter().map(Vec::into_iter).collect();
+    let mut out = Vec::new();
+    loop {
+        let before = out.len();
+        for i in &mut iters {
+            out.extend(i.next());
+        }
+        if out.len() == before {
+            return out;
+        }
+    }
+}
+
 /// Results from a GIPHY search or trending answer, like [`parse_klipy`].
 fn parse_giphy(body: &serde_json::Value) -> (Vec<Gif>, Vec<(String, Found)>, bool) {
     let items = body["data"].as_array().cloned().unwrap_or_default();
@@ -338,6 +382,14 @@ mod tests {
         assert!(!gif_host("http://media0.giphy.com/x.gif"));
         assert!(!gif_host("https://giphy.com.evil.example/x.gif"));
         assert!(!gif_host("https://notgiphy.com/x.gif"));
+    }
+
+    #[test]
+    fn both_services_answers_are_mixed() {
+        let g = |id: &str| Gif { id: id.into(), title: String::new(), width: 1, height: 1 };
+        let mixed = mix(vec![vec![g("klipy-1"), g("klipy-2"), g("klipy-3")], vec![g("giphy-1")]]);
+        let ids: Vec<&str> = mixed.iter().map(|g| g.id.as_str()).collect();
+        assert_eq!(ids, ["klipy-1", "giphy-1", "klipy-2", "klipy-3"]);
     }
 
     #[test]

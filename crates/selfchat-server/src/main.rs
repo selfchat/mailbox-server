@@ -143,8 +143,8 @@ struct RunArgs {
     #[arg(long, env = "SELFCHAT_KLIPY_KEY", hide_env_values = true)]
     klipy_key: Option<String>,
 
-    /// A GIPHY API key, for GIF search from GIPHY instead. A KLIPY key is
-    /// used first when both are set.
+    /// A GIPHY API key, for GIF search from GIPHY. With a KLIPY key too,
+    /// searches ask both and mix the answers.
     #[arg(long, env = "SELFCHAT_GIPHY_KEY", hide_env_values = true)]
     giphy_key: Option<String>,
 
@@ -436,7 +436,7 @@ async fn open_node(cli: &Cli, run: Option<&RunArgs>) -> Result<Node> {
     if let Some(run) = run {
         cfg.max_blob_bytes = run.max_file_mb * 1024 * 1024;
         let key = |k: &Option<String>| k.as_deref().map(str::trim).filter(|k| !k.is_empty()).map(str::to_owned);
-        cfg.gifs = key(&run.klipy_key).map(GifService::klipy).or_else(|| key(&run.giphy_key).map(GifService::giphy));
+        cfg.gifs = key(&run.klipy_key).map(GifService::klipy).into_iter().chain(key(&run.giphy_key).map(GifService::giphy)).collect();
     }
     Node::open(cfg)
         .await
