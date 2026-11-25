@@ -24,7 +24,15 @@ the two differ, this file wins for agents.
 - Write each commit message for someone reading `git log` later: what
   changed and why.
 - The pull request description lists every change, how it was tested, and
-  what's left out. Close issues with `Closes #12`, one per line.
+  what's left out. Close issues with `Closes #12`, one per line, only for
+  issues the pull request finishes; use `Part of #12` for the rest.
+- **Mark finished issues complete.** When an issue is 100% complete (every
+  item under "Done when" is done and on `main`), close it on GitHub as
+  completed with a comment saying what finished it: `gh issue close 12
+  --reason completed --comment "Done in #34: ..."`. Do this whenever you
+  find one, including issues a merged pull request didn't close on its
+  own. If anything is still missing, don't close it: tick what's done and
+  comment with what's left.
 - **Don't merge pull requests.** A person merges them by hand (in selfchat/client,
   merging also publishes a release). Push your commits, make sure CI passes,
   fix failures on the branch, and say the pull request is ready.
