@@ -46,6 +46,9 @@
 //!    group when someone joins or leaves, so every device shows who's in it.
 //!    The last one to leave sends it with nobody in the call, then
 //!    [`AppMessage::Call`](crate::dm::AppMessage::Call) for the record.
+//! 7. Each device tells the others when its microphone or sound is off,
+//!    and that it's hanging up, with a [`StatusPacket`] datagram (also in
+//!    direct calls).
 
 use serde::{Deserialize, Serialize};
 
@@ -148,6 +151,57 @@ impl<'a> AudioPacket<'a> {
     }
 }
 
+/// The kind byte that starts a [`StatusPacket`].
+const STATUS: u8 = 2;
+const STATUS_MUTED: u8 = 1;
+const STATUS_SOUND_OFF: u8 = 2;
+const STATUS_LEAVING: u8 = 4;
+
+/// From 0.23: one datagram telling the other side your state: a kind byte
+/// (2), then one byte of flags. Sent when it changes, and now and then
+/// while it holds, since datagrams can be lost. Apps before 0.23 ignore it
+/// (an unknown kind).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct StatusPacket {
+    /// Your microphone is off.
+    pub muted: bool,
+    /// You turned off sound: you hear nobody.
+    pub sound_off: bool,
+    /// You're hanging up, sent just before closing a group call's
+    /// connections, so people hanging up at the same moment each know
+    /// whether they're the last to leave.
+    pub leaving: bool,
+}
+
+impl StatusPacket {
+    pub fn encode(&self) -> [u8; 2] {
+        let mut flags = 0;
+        if self.muted {
+            flags |= STATUS_MUTED;
+        }
+        if self.sound_off {
+            flags |= STATUS_SOUND_OFF;
+        }
+        if self.leaving {
+            flags |= STATUS_LEAVING;
+        }
+        [STATUS, flags]
+    }
+
+    /// `None` for a datagram of another kind or the wrong length. Flags this
+    /// version doesn't know are ignored.
+    pub fn decode(datagram: &[u8]) -> Option<Self> {
+        match datagram {
+            [STATUS, flags] => Some(Self {
+                muted: flags & STATUS_MUTED != 0,
+                sound_off: flags & STATUS_SOUND_OFF != 0,
+                leaving: flags & STATUS_LEAVING != 0,
+            }),
+            _ => None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -178,6 +232,18 @@ mod tests {
         let frame = encode_frame(&a).unwrap();
         assert_eq!(decode_frame_body::<Answer>(&frame[4..]).unwrap(), a);
         assert_eq!(serde_json::to_string(&Answered::Gone).unwrap(), r#"{"type":"gone"}"#);
+    }
+
+    #[test]
+    fn status_packets_round_trip() {
+        let p = StatusPacket { muted: true, sound_off: false, leaving: true };
+        assert_eq!(p.encode(), [2, 5]);
+        assert_eq!(StatusPacket::decode(&p.encode()), Some(p));
+        // Audio isn't a status, and a status isn't audio.
+        assert_eq!(StatusPacket::decode(&[1, 0, 0, 0, 1, 5]), None);
+        assert_eq!(AudioPacket::decode(&p.encode()), None);
+        // Flags from a later version are ignored.
+        assert_eq!(StatusPacket::decode(&[2, 0x80]), Some(StatusPacket::default()));
     }
 
     #[test]
