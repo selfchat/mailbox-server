@@ -1,4 +1,4 @@
-//! Mailbox names and setup tokens on the node side.
+//! Mailbox names and setup tokens on the mailbox's side.
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
 use selfchat_proto::mailbox::MAX_NAME_CHARS;

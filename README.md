@@ -36,7 +36,7 @@ Everyday messaging are done (v0.11.0); calls come next, in Phase 4.
 ```
 crates/
   selfchat-proto/       Shared protocol: keys, envelopes, signed log, API types
-  selfchat-node/        Personal node engine and its HTTP API (also embedded by the app)
+  selfchat-mailbox/     Mailbox engine and its HTTP API (also embedded by the app)
   selfchat-community/   Communities, rooms, roles, accounts, search, uploads, mirroring (Phase 5: Communities)
   selfchat-server/      The binary: CLI, modes, HTTP
   selfchat-push-relay/  Content-free push relay for Apple and Google (Phase 6: Mobile)

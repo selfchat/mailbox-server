@@ -12,6 +12,7 @@ pub const WELL_KNOWN_PATH: &str = "/.well-known/selfchat";
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub enum Mode {
+    /// A mailbox server. Sent as `personalNode`, its old name.
     PersonalNode,
     CommunityServer,
 }
@@ -43,7 +44,7 @@ pub struct PairRequest {
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct PairResponse {
-    /// The identity this node now holds mail and backups for.
+    /// The identity this mailbox now holds mail and backups for.
     pub owner: String,
 }
 
@@ -60,7 +61,7 @@ pub struct DepositResponse {
 pub struct MailboxItem {
     pub id: String,
     pub envelope: Envelope,
-    /// Node's clock when it arrived, milliseconds since the epoch.
+    /// The mailbox's clock when it arrived, milliseconds since the epoch.
     pub received_at: i64,
 }
 
@@ -104,7 +105,7 @@ pub struct ErrorBody {
 
 // From 0.10 -------------------------------------------------------------------
 
-/// One of the owner's devices, as the node sees it.
+/// One of the owner's devices, as the mailbox sees it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
@@ -113,21 +114,21 @@ pub struct DeviceStatus {
     pub identity: String,
     /// Milliseconds since the epoch.
     pub first_seen: i64,
-    /// Last time it contacted the node.
+    /// Last time it contacted the mailbox.
     pub last_seen: i64,
     /// Mail waiting for it.
     pub waiting: u64,
 }
 
-/// What a node is doing: `selfchat-server status`, `GET /v1/status`, and
+/// What a mailbox is doing: `selfchat-server status`, `GET /v1/status`, and
 /// the app's Mailbox settings. For an owner's device, only that owner's
-/// devices are listed; every number covers the whole node.
+/// devices are listed; every number covers the whole mailbox.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct NodeStatus {
     pub version: String,
-    /// The node's iroh id, once it has started.
+    /// The mailbox's iroh id, once it has started.
     pub node_id: Option<String>,
     pub devices: Vec<DeviceStatus>,
     /// Messages held that someone hasn't collected yet, and their size.
@@ -137,18 +138,18 @@ pub struct NodeStatus {
     pub file_bytes: u64,
     pub backups: u64,
     pub backup_bytes: u64,
-    /// Everything in the node's data folder, in bytes.
+    /// Everything in the mailbox's data folder, in bytes.
     pub disk_used: u64,
-    /// Space left on that disk, when the node can tell.
+    /// Space left on that disk, when the mailbox can tell.
     pub disk_free: Option<u64>,
     /// From 0.12: the owner's name for this mailbox
     /// ([`crate::mailbox::OwnerCommand::SetName`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
-    /// From 0.12: when the node started, in milliseconds since the epoch.
+    /// From 0.12: when the mailbox started, in milliseconds since the epoch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_at: Option<i64>,
-    /// From 0.17: the node is set up with a GIF service.
+    /// From 0.17: the mailbox is set up with a GIF service.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub gifs: bool,
     /// From 0.17: friends it holds mail for may search GIFs through it
@@ -193,7 +194,7 @@ mod tests {
 
     #[test]
     fn status_from_older_nodes_still_reads() {
-        // What a 0.11 node sends: no name or start time.
+        // What a 0.11 mailbox sends: no name or start time.
         let old = r#"{"version":"0.11.0","nodeId":null,"devices":[],"mailWaiting":0,"mailBytes":0,"files":0,"fileBytes":0,"backups":0,"backupBytes":0,"diskUsed":0,"diskFree":null}"#;
         let status: NodeStatus = serde_json::from_str(old).unwrap();
         assert_eq!((status.name, status.started_at), (None, None));

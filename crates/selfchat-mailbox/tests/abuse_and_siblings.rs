@@ -2,7 +2,7 @@
 //! friends' mail, file quotas, unfinished uploads, and what a sibling may
 //! change here.
 
-use selfchat_node::{now_ms, Node, NodeConfig, NodeError, StorageKey};
+use selfchat_mailbox::{now_ms, Node, NodeConfig, NodeError, StorageKey};
 use selfchat_proto::api::BackupInfo;
 use selfchat_proto::envelope::Envelope;
 use selfchat_proto::identity::{DeviceCert, DeviceKey, RecoveryWords};

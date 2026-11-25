@@ -1,7 +1,7 @@
 //! Encryption at rest: a copied data folder reveals nothing about whose
-//! mail the node holds.
+//! mail the mailbox holds.
 //!
-//! Everything a node stores is already end-to-end encrypted by the sender.
+//! Everything a mailbox stores is already end-to-end encrypted by the sender.
 //! The vault adds a second layer with a [`StorageKey`] kept outside the
 //! data folder (the OS key store for the built-in mailbox; a key file or
 //! environment variable for a server):
@@ -31,7 +31,7 @@ use crate::{NodeError, Result};
 /// Bytes at the start of every vault file: its nonce.
 pub const FILE_HEADER: u64 = 24;
 
-/// The key a node's data is encrypted with. Keep it outside the data folder.
+/// The key a mailbox's data is encrypted with. Keep it outside the data folder.
 #[derive(Clone)]
 pub struct StorageKey(Zeroizing<[u8; 32]>);
 

@@ -1,10 +1,10 @@
-//! Drives the personal node's HTTP API the way the app will.
+//! Drives the mailbox's HTTP API the way the app will.
 
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use axum::Router;
 use http_body_util::BodyExt;
-use selfchat_node::{http::router, now_ms, Node, NodeConfig};
+use selfchat_mailbox::{http::router, now_ms, Node, NodeConfig};
 use selfchat_proto::api::*;
 use selfchat_proto::auth;
 use selfchat_proto::envelope::Envelope;

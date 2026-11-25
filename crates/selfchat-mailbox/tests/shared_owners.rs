@@ -2,7 +2,7 @@
 //! their own things, and only the first owner changes the server's own
 //! settings.
 
-use selfchat_node::{now_ms, Node, NodeConfig, NodeError, StorageKey};
+use selfchat_mailbox::{now_ms, Node, NodeConfig, NodeError, StorageKey};
 use selfchat_proto::envelope::Envelope;
 use selfchat_proto::identity::{DeviceCert, DeviceKey, RecoveryWords};
 use selfchat_proto::inbox::InboxKey;

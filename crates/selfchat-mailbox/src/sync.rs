@@ -1,14 +1,14 @@
-//! Copies between one owner's personal nodes.
+//! Copies between one owner's mailbox servers.
 //!
-//! The owner lists their nodes with the SetSiblings owner command. Each
-//! node then pulls from the others what changed since it last asked:
+//! The owner lists their mailboxes with the SetSiblings owner command. Each
+//! one then pulls from the others what changed since it last asked:
 //! new mail, which device collected what, mail that's gone, new backups and
 //! the owner's settings ([`selfchat_proto::node::SyncChange`]). So mail and
-//! backups are on every node, and one node being down changes nothing.
-//! To replace a lost node, pair a new one and list it: it pulls everything
+//! backups are on every mailbox, and one being down changes nothing.
+//! To replace a lost mailbox server, pair a new one and list it: it pulls everything
 //! from the start.
 //!
-//! A node answers sync requests only from nodes its owner listed. The
+//! A mailbox answers sync requests only from mailboxes its owner listed. The
 //! transport (iroh) is in [`crate::iroh_api`].
 //!
 //! On a server several people share, the siblings are the first owner's
@@ -28,7 +28,7 @@ use crate::{files, now_ms, Node, NodeError, Result, DAY_MS};
 /// Anything later is refused, so a made-up date can't push out real backups.
 const CLOCK_SKEW_MS: i64 = 10 * 60 * 1000;
 
-/// A backup a sibling has that this node doesn't, to fetch in parts.
+/// A backup a sibling has that this mailbox doesn't, to fetch in parts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WantedBackup {
     pub identity: String,
@@ -36,7 +36,7 @@ pub struct WantedBackup {
 }
 
 impl Node {
-    /// The owner's other personal nodes (iroh ids).
+    /// The owner's other mailbox servers (iroh ids).
     pub async fn siblings(&self) -> Result<Vec<String>> {
         Ok(self.stored_settings().await?.map(|s| s.siblings).unwrap_or_default())
     }
@@ -115,7 +115,7 @@ impl Node {
             "acked" => {
                 let Some((id, device_tag)) = reference.split_once(' ') else { return Ok(None) };
                 // Only the owners' own devices are known by id; friends'
-                // devices collect from the node they use.
+                // devices collect from the mailbox they use.
                 let Some(r) = sqlx::query("SELECT cert FROM devices WHERE tag = ? AND owner = ?")
                     .bind(device_tag)
                     .bind(owner)
@@ -247,7 +247,7 @@ impl Node {
     }
 
     /// Takes the owner's settings from a sibling, changing only what
-    /// differs, so the nodes settle instead of copying back and forth.
+    /// differs, so the mailboxes settle instead of copying back and forth.
     /// A sibling never adds siblings here: only the owner lists them, so
     /// trust doesn't spread to servers nobody here added.
     async fn apply_settings(&self, first: &str, _from: &str, theirs: MailboxSettings) -> Result<()> {
@@ -302,7 +302,7 @@ impl Node {
         self.prune_backups(&owner, self.config().backups_kept.max(1)).await
     }
 
-    /// Where this node got to with a sibling.
+    /// Where this mailbox got to with a sibling.
     pub async fn sync_cursor(&self, sibling: &str) -> Result<u64> {
         Ok(sqlx::query("SELECT after FROM sync_cursors WHERE sibling = ?")
             .bind(self.vault().tag("sibling", sibling))

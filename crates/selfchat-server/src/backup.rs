@@ -1,7 +1,7 @@
 //! Scheduled backups of the whole server to places you choose.
 //!
 //! A backup is one file, `selfchat-backup-<time>.tar.age`: a tar of a
-//! consistent copy of the database, the stored files, the node's key and
+//! consistent copy of the database, the stored files, the mailbox's key and
 //! its storage key, encrypted with age to the server's backup key (or a
 //! recipient you name). Restoring needs only that backup key.
 //!
@@ -18,7 +18,7 @@ use std::str::FromStr;
 use age::secrecy::ExposeSecret;
 use anyhow::{anyhow, bail, Context, Result};
 use opendal::Operator;
-use selfchat_node::{now_ms, Node, NodeConfig, StorageKey};
+use selfchat_mailbox::{now_ms, Node, NodeConfig, StorageKey};
 use serde::Deserialize;
 
 const PREFIX: &str = "selfchat-backup-";

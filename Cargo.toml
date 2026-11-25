@@ -11,7 +11,7 @@ repository = "https://github.com/selfchat/server"
 
 [workspace.dependencies]
 selfchat-proto = { path = "crates/selfchat-proto" }
-selfchat-node = { path = "crates/selfchat-node" }
+selfchat-mailbox = { path = "crates/selfchat-mailbox" }
 selfchat-community = { path = "crates/selfchat-community" }
 
 anyhow = "1"

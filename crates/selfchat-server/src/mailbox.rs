@@ -4,7 +4,7 @@
 
 use anyhow::{bail, Result};
 use clap::{Args, Subcommand, ValueEnum};
-use selfchat_node::Node;
+use selfchat_mailbox::Node;
 use selfchat_proto::mailbox::{InboxRule, Keep, MailboxLimits, OwnerCommand, WhenFull};
 use serde::Deserialize;
 

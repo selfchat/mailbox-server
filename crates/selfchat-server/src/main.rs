@@ -24,8 +24,8 @@ use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
 use qrcode::render::unicode::Dense1x2;
 use qrcode::QrCode;
-use selfchat_node::iroh_api::{IrohConfig, NodeEndpoint};
-use selfchat_node::{now_ms, GifService, Node, NodeConfig, StorageKey};
+use selfchat_mailbox::iroh_api::{IrohConfig, NodeEndpoint};
+use selfchat_mailbox::{now_ms, GifService, Node, NodeConfig, StorageKey};
 use selfchat_proto::pairing::PairingLink;
 use selfchat_proto::setup::SetupToken;
 use tower_http::trace::TraceLayer;
@@ -361,7 +361,7 @@ async fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| selfchat_node::DEFAULT_LOG_FILTER.into()),
+                .unwrap_or_else(|_| selfchat_mailbox::DEFAULT_LOG_FILTER.into()),
         )
         .init();
     let mut cli = Cli::parse();
@@ -401,7 +401,7 @@ async fn main() -> Result<()> {
             let node = open_node(&cli, None).await?;
             match node.unpair(&device).await {
                 Ok(id) => println!("Forgot device {}. It can pair again with a new pairing link.", short(&id)),
-                Err(selfchat_node::NodeError::NotFound) => {
+                Err(selfchat_mailbox::NodeError::NotFound) => {
                     bail!("No single paired device starts with \"{device}\". Run `selfchat-server status` to see them.")
                 }
                 Err(e) => return Err(e.into()),
@@ -500,7 +500,7 @@ async fn run(cli: &Cli, args: RunArgs) -> Result<()> {
             // So a mailbox server in Docker can be paired from its logs, without
             // `docker exec`. Wait briefly for the relay, so pairing is fast.
             for _ in 0..20 {
-                if node.meta(selfchat_node::iroh_api::META_RELAY).await?.is_some() {
+                if node.meta(selfchat_mailbox::iroh_api::META_RELAY).await?.is_some() {
                     break;
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(500)).await;
@@ -516,7 +516,7 @@ async fn run(cli: &Cli, args: RunArgs) -> Result<()> {
 
     // Spans name the method only: paths carry file hashes, and logs never
     // hold anything that could identify what a person stores.
-    let app = selfchat_node::http::router(node)
+    let app = selfchat_mailbox::http::router(node)
         .layer(TraceLayer::new_for_http().make_span_with(|req: &axum::http::Request<_>| tracing::info_span!("request", method = %req.method())));
     let listener = tokio::net::TcpListener::bind(args.listen)
         .await
@@ -550,8 +550,8 @@ async fn print_pairing(node: &Node, public_url: Option<String>) -> Result<Option
     // The mailbox's iroh id comes from its key; the running server records its
     // relay so the app's first connection is fast.
     let node_id = iroh::SecretKey::from_bytes(&node.node_secret().await?).public();
-    let node_id = selfchat_node::iroh_api::id_string(&node_id);
-    let relay = node.meta(selfchat_node::iroh_api::META_RELAY).await?;
+    let node_id = selfchat_mailbox::iroh_api::id_string(&node_id);
+    let relay = node.meta(selfchat_mailbox::iroh_api::META_RELAY).await?;
     let link = PairingLink {
         v: 1,
         code: code.clone(),

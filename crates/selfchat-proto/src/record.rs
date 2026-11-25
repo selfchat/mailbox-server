@@ -11,7 +11,7 @@
 //! ```text
 //! v=1
 //! d=<device id, base64url>          one per device
-//! n=<personal node id or URL>       one per personal node of the person's own
+//! n=<mailbox server id or URL>      one per mailbox server of the person's own
 //! m=<inbox id> <mailbox id>         one per mailbox, in the order to try
 //! x=<new> <at> <old sig> <new sig>   once, after the person replaced their words
 //! ```
@@ -22,15 +22,15 @@
 //! look that up instead.
 //!
 //! `m=` (from 0.10) is the ordered list of mailboxes: the person's own
-//! nodes and built-in mailboxes first, then friends' mailboxes they
+//! mailbox servers and built-in mailboxes first, then friends' mailboxes they
 //! accepted. Each names the person's inbox there ([`crate::inbox`]), so a
 //! sender deposits a v2 envelope ([`crate::envelope::Envelope::for_inbox`])
 //! and tries the next mailbox if one is full or offline. Apps before 0.10
-//! ignore `m=` and keep depositing by identity to the `n=` nodes, so keep
-//! listing your own nodes under `n=` as well.
+//! ignore `m=` and keep depositing by identity to the `n=` mailboxes, so keep
+//! listing your own mailbox servers under `n=` as well.
 //!
 //! A pkarr DNS packet holds at most 1,000 bytes; [`IdentityRecord::to_txt`]
-//! refuses records that would not fit. Four devices, two `n=` nodes and five
+//! refuses records that would not fit. Four devices, two `n=` entries and five
 //! mailboxes fit.
 
 use crate::error::{Error, Result};
@@ -58,8 +58,8 @@ pub struct MailboxEntry {
 pub struct IdentityRecord {
     /// Device endpoint ids, base64url.
     pub devices: Vec<String>,
-    /// The person's own personal nodes: a URL like
-    /// `https://node.example.com`, or an iroh id. Read by apps before 0.10.
+    /// The person's own mailbox servers: a URL like
+    /// `https://mailbox.example.com`, or an iroh id. Read by apps before 0.10.
     pub nodes: Vec<String>,
     /// Every mailbox, in the order senders should try them.
     pub mailboxes: Vec<MailboxEntry>,
@@ -135,7 +135,7 @@ mod tests {
     fn round_trip_and_size_limit() {
         let record = IdentityRecord {
             devices: (0..8).map(|_| DeviceKey::generate().public().encode()).collect(),
-            nodes: vec!["https://node.example.com".into(), "https://home.example.org:7480".into()],
+            nodes: vec!["https://mailbox.example.com".into(), "https://home.example.org:7480".into()],
             mailboxes: vec![],
             moved: None,
         };

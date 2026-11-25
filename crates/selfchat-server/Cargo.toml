@@ -1,13 +1,13 @@
 [package]
 name = "selfchat-server"
-description = "One binary for selfchat personal nodes and community servers"
+description = "One binary for selfchat mailbox servers and community servers"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
-selfchat-node = { workspace = true, features = ["http", "iroh", "disk-space", "gifs"] }
+selfchat-mailbox = { workspace = true, features = ["http", "iroh", "disk-space", "gifs"] }
 iroh = "1.4"
 # Runs a relay inside the server, with a Let's Encrypt certificate.
 iroh-relay = { version = "1.4", features = ["server"] }

@@ -4742,7 +4742,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "selfchat-node"
+name = "selfchat-mailbox"
 version = "0.21.0"
 dependencies = [
  "axum",
@@ -4823,7 +4823,7 @@ dependencies = [
  "opendal",
  "qrcode",
  "rustls",
- "selfchat-node",
+ "selfchat-mailbox",
  "selfchat-proto",
  "serde",
  "sqlx",

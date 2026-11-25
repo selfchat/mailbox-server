@@ -1,4 +1,4 @@
-//! The personal node privacy check (#9): after a full session over iroh,
+//! The mailbox privacy check (#9): after a full session over iroh,
 //! nothing that identifies anyone, or what they sent, is on disk, in the
 //! logs, or (checked in CI with a packet capture) on the wire.
 //!
@@ -12,14 +12,14 @@ use std::sync::{Arc, Mutex};
 use iroh::address_lookup::MemoryLookup;
 use iroh::endpoint::presets;
 use iroh::{Endpoint, EndpointAddr, RelayMode, SecretKey};
-use selfchat_node::iroh_api::{id_string, IrohConfig, NodeEndpoint};
-use selfchat_node::{now_ms, Node, NodeConfig, StorageKey};
+use selfchat_mailbox::iroh_api::{id_string, IrohConfig, NodeEndpoint};
+use selfchat_mailbox::{now_ms, Node, NodeConfig, StorageKey};
 use selfchat_proto::dm::{decode_frame_body, encode_bytes, encode_frame, MAX_FRAME};
 use selfchat_proto::envelope::Envelope;
 use selfchat_proto::identity::{DeviceCert, DeviceKey, RecoveryWords};
 use selfchat_proto::inbox::InboxKey;
 use selfchat_proto::mailbox::{InboxRule, OwnerCommand, SignedCommand};
-use selfchat_proto::node::{NodeRequest, NodeResponse, ALPN};
+use selfchat_proto::node::{MailboxRequest, MailboxResponse, ALPN};
 
 #[derive(Clone, Default)]
 struct Captured(Arc<Mutex<Vec<u8>>>);
@@ -61,7 +61,7 @@ impl Device {
         Self { ep, key, cert }
     }
 
-    async fn ask(&self, to: &EndpointAddr, req: &NodeRequest) -> NodeResponse {
+    async fn ask(&self, to: &EndpointAddr, req: &MailboxRequest) -> MailboxResponse {
         let conn = self.ep.connect(to.clone(), ALPN).await.unwrap();
         let (mut send, mut recv) = conn.open_bi().await.unwrap();
         send.write_all(&encode_frame(req).unwrap()).await.unwrap();
@@ -102,7 +102,7 @@ async fn only_ciphertext_on_disk_in_logs_and_on_the_wire() {
     let logs = Captured::default();
     let writer = logs.clone();
     tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::new(selfchat_node::DEFAULT_LOG_FILTER))
+        .with_env_filter(tracing_subscriber::EnvFilter::new(selfchat_mailbox::DEFAULT_LOG_FILTER))
         .with_writer(move || writer.clone())
         .with_ansi(false)
         .init();
@@ -118,48 +118,48 @@ async fn only_ciphertext_on_disk_in_logs_and_on_the_wire() {
     let laptop = Device::new(&alice, &[home_addr.clone(), vps_addr.clone()]).await;
     let bobs_phone = Device::new(&bob, std::slice::from_ref(&home_addr)).await;
 
-    // Alice pairs both nodes and lists them as siblings.
+    // Alice pairs both mailbox servers and lists them as siblings.
     for (node, addr) in [(&home, &home_addr), (&vps, &vps_addr)] {
         let code = node.new_pairing_code().await.unwrap();
-        let pair = NodeRequest::Pair { code, cert: laptop.cert.clone() };
-        assert!(matches!(laptop.ask(addr, &pair).await, NodeResponse::Paired { .. }));
+        let pair = MailboxRequest::Pair { code, cert: laptop.cert.clone() };
+        assert!(matches!(laptop.ask(addr, &pair).await, MailboxResponse::Paired { .. }));
     }
     home.apply_command(&OwnerCommand::SetSiblings { nodes: vec![id_string(&vps_ep.id())] }).await.unwrap();
     vps.apply_command(&OwnerCommand::SetSiblings { nodes: vec![home_id.clone()] }).await.unwrap();
 
-    // Alice's home node holds mail for Bob, by inbox.
+    // Alice's home server holds mail for Bob, by inbox.
     let bob_inbox = InboxKey::derive(&bob.inbox_root(), &home_id);
     let hold = OwnerCommand::Hold { rule: InboxRule { inbox: bob_inbox.id(), limit_bytes: None, keep: None } };
     let cmd = SignedCommand::sign(&laptop.key, &laptop.cert, &home_id, &hold, now_ms());
-    assert_eq!(laptop.ask(&home_addr, &NodeRequest::Owner { command: cmd }).await, NodeResponse::Ok);
+    assert_eq!(laptop.ask(&home_addr, &MailboxRequest::Owner { command: cmd }).await, MailboxResponse::Ok);
 
     // Mail both ways, key packages, a file and a backup.
     let to_alice = Envelope::new(&alice.identity().id(), b"PRIVACY-MARKER-message-for-Alice", now_ms()).unwrap();
     let to_bob = Envelope::for_inbox(&bob_inbox.id(), b"PRIVACY-MARKER-message-for-Bob", now_ms()).unwrap();
-    assert_eq!(bobs_phone.ask(&home_addr, &NodeRequest::Deposit { envelope: to_alice.clone() }).await, NodeResponse::Ok);
-    assert_eq!(laptop.ask(&home_addr, &NodeRequest::Deposit { envelope: to_bob.clone() }).await, NodeResponse::Ok);
-    let put = NodeRequest::PutKeyPackages { cert: laptop.cert.clone(), key_packages: vec!["PRIVACY-MARKER-key-package".into()] };
-    assert_eq!(laptop.ask(&home_addr, &put).await, NodeResponse::Ok);
+    assert_eq!(bobs_phone.ask(&home_addr, &MailboxRequest::Deposit { envelope: to_alice.clone() }).await, MailboxResponse::Ok);
+    assert_eq!(laptop.ask(&home_addr, &MailboxRequest::Deposit { envelope: to_bob.clone() }).await, MailboxResponse::Ok);
+    let put = MailboxRequest::PutKeyPackages { cert: laptop.cert.clone(), key_packages: vec!["PRIVACY-MARKER-key-package".into()] };
+    assert_eq!(laptop.ask(&home_addr, &put).await, MailboxResponse::Ok);
     let file = b"PRIVACY-MARKER-file ".repeat(500);
     let hash = blake3::hash(&file).to_hex().to_string();
-    let put = NodeRequest::PutBlob { cert: laptop.cert.clone(), id: hash.clone(), offset: 0, data: encode_bytes(&file), total: file.len() as u64 };
-    assert_eq!(laptop.ask(&home_addr, &put).await, NodeResponse::Ok);
+    let put = MailboxRequest::PutBlob { cert: laptop.cert.clone(), id: hash.clone(), offset: 0, data: encode_bytes(&file), total: file.len() as u64 };
+    assert_eq!(laptop.ask(&home_addr, &put).await, MailboxResponse::Ok);
     let backup = b"PRIVACY-MARKER-backup".to_vec();
-    let put = NodeRequest::PutBackup { cert: laptop.cert.clone(), offset: 0, data: encode_bytes(&backup), total: backup.len() as u64 };
-    assert_eq!(laptop.ask(&home_addr, &put).await, NodeResponse::Ok);
+    let put = MailboxRequest::PutBackup { cert: laptop.cert.clone(), offset: 0, data: encode_bytes(&backup), total: backup.len() as u64 };
+    assert_eq!(laptop.ask(&home_addr, &put).await, MailboxResponse::Ok);
 
     // Collected, claimed, fetched, looked at; and copied to the VPS.
-    let fetch = NodeRequest::FetchInbox { key: bob_inbox.encode(), limit: 10 };
-    let NodeResponse::Mail { items } = bobs_phone.ask(&home_addr, &fetch).await else { panic!("expected mail") };
+    let fetch = MailboxRequest::FetchInbox { key: bob_inbox.encode(), limit: 10 };
+    let MailboxResponse::Mail { items } = bobs_phone.ask(&home_addr, &fetch).await else { panic!("expected mail") };
     assert_eq!(items.len(), 1);
-    let claim = NodeRequest::ClaimKeyPackages { identity: alice.identity().id().encode() };
-    assert!(matches!(bobs_phone.ask(&home_addr, &claim).await, NodeResponse::KeyPackages { .. }));
-    let get = NodeRequest::GetBlob { id: hash.clone(), offset: 0 };
-    assert!(matches!(bobs_phone.ask(&home_addr, &get).await, NodeResponse::Part { .. }));
-    let status = NodeRequest::Status { cert: laptop.cert.clone() };
-    assert!(matches!(laptop.ask(&home_addr, &status).await, NodeResponse::Status { .. }));
-    let held = NodeRequest::MailboxStatus { cert: laptop.cert.clone() };
-    assert!(matches!(laptop.ask(&home_addr, &held).await, NodeResponse::MailboxStatus { .. }));
+    let claim = MailboxRequest::ClaimKeyPackages { identity: alice.identity().id().encode() };
+    assert!(matches!(bobs_phone.ask(&home_addr, &claim).await, MailboxResponse::KeyPackages { .. }));
+    let get = MailboxRequest::GetBlob { id: hash.clone(), offset: 0 };
+    assert!(matches!(bobs_phone.ask(&home_addr, &get).await, MailboxResponse::Part { .. }));
+    let status = MailboxRequest::Status { cert: laptop.cert.clone() };
+    assert!(matches!(laptop.ask(&home_addr, &status).await, MailboxResponse::Status { .. }));
+    let held = MailboxRequest::MailboxStatus { cert: laptop.cert.clone() };
+    assert!(matches!(laptop.ask(&home_addr, &held).await, MailboxResponse::MailboxStatus { .. }));
     vps_ep.sync_with(home_addr.clone()).await.unwrap();
     assert_eq!(vps.fetch(&laptop.cert, 10).await.unwrap().len(), 1, "the copy arrived");
 
@@ -180,7 +180,7 @@ async fn only_ciphertext_on_disk_in_logs_and_on_the_wire() {
         std::fs::write(path, needles.join("\n") + "\n").unwrap();
     }
 
-    // On disk: in neither node's data folder, in file names or contents.
+    // On disk: in neither mailbox's data folder, in file names or contents.
     for dir in [home_dir.path(), vps_dir.path()] {
         for (name, bytes) in files_under(dir) {
             for n in &needles {

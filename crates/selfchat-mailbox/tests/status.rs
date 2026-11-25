@@ -1,6 +1,6 @@
-//! The node's numbers, and unpairing a device.
+//! The mailbox's numbers, and forgetting a device.
 
-use selfchat_node::{now_ms, Node, NodeConfig, NodeError, StorageKey};
+use selfchat_mailbox::{now_ms, Node, NodeConfig, NodeError, StorageKey};
 use selfchat_proto::envelope::Envelope;
 use selfchat_proto::identity::{DeviceKey, RecoveryWords};
 use selfchat_proto::mailbox::{OwnerCommand, SignedCommand};
@@ -34,7 +34,7 @@ async fn status_counts_and_unpair_blocks_a_lost_device() {
     let stranger = RecoveryWords::generate().identity().certify(&DeviceKey::generate(), now_ms());
     assert!(matches!(node.status(&stranger).await, Err(NodeError::NotPaired)));
 
-    // The laptop has the mail; the phone is lost. Unpairing it frees the
+    // The laptop has the mail; the phone is lost. Forgetting it frees the
     // mail that only waited for it, and the phone is refused from now on.
     node.ack(&laptop, &[id]).await.unwrap();
     assert!(matches!(node.unpair("abc").await, Err(NodeError::NotFound)), "too short");

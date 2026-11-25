@@ -1,6 +1,6 @@
-//! A node holding mail for its owner's friends, by opaque inbox.
+//! A mailbox holding mail for its owner's friends, by opaque inbox.
 
-use selfchat_node::{now_ms, Node, NodeConfig, NodeError, StorageKey};
+use selfchat_mailbox::{now_ms, Node, NodeConfig, NodeError, StorageKey};
 use selfchat_proto::envelope::Envelope;
 use selfchat_proto::identity::{DeviceCert, DeviceKey, RecoveryWords};
 use selfchat_proto::inbox::InboxKey;
@@ -26,7 +26,7 @@ async fn setup() -> (tempfile::TempDir, Node, Owner, String) {
     (dir, node, Owner { key, cert }, node_id)
 }
 
-/// Alice's device signs a command for her node, a moment after the last.
+/// Alice's device signs a command for her mailbox, a moment after the last.
 fn signed(owner: &Owner, node_id: &str, cmd: OwnerCommand, step: i64) -> SignedCommand {
     SignedCommand::sign(&owner.key, &owner.cert, node_id, &cmd, now_ms() + step)
 }
@@ -35,7 +35,7 @@ fn hold(inbox: &str) -> OwnerCommand {
     OwnerCommand::Hold { rule: InboxRule { inbox: inbox.into(), limit_bytes: None, keep: None } }
 }
 
-/// Bob's inbox on this node, as his devices derive it.
+/// Bob's inbox on this mailbox, as his devices derive it.
 fn bob_inbox(node_id: &str) -> InboxKey {
     InboxKey::derive(&RecoveryWords::generate().inbox_root(), node_id)
 }
@@ -87,7 +87,7 @@ async fn only_the_owner_changes_settings_and_never_twice() {
     node.owner_command(&cmd).await.unwrap();
     assert!(matches!(node.owner_command(&cmd).await, Err(NodeError::Replayed)));
 
-    // Signed for another node.
+    // Signed for another mailbox.
     let elsewhere = signed(&alice, "another-node", hold(&bob.id()), 10);
     assert!(matches!(node.owner_command(&elsewhere).await, Err(NodeError::Auth(_))));
     // Signed by someone who isn't an owner.
@@ -157,7 +157,7 @@ async fn friends_search_gifs_only_when_the_owner_shares_and_holds_their_mail() {
 
     node.owner_command(&signed(&alice, &node_id, OwnerCommand::ShareGifs { on: true }, 1)).await.unwrap();
     assert!(node.shares_gifs());
-    // This node has no GIF service, so it still can't, and doesn't say it can.
+    // This mailbox has no GIF service, so it still can't, and doesn't say it can.
     assert!(matches!(node.gif_search_for(&bob.encode(), "cats", 1).await, Err(NodeError::NotAllowed)));
     assert!(!node.features().iter().any(|f| f == "gifsForFriends"));
     let status = node.status(&alice.cert).await.unwrap();

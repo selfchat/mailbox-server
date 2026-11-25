@@ -1,5 +1,5 @@
-//! The personal node's HTTP API. The server binary mounts this router, and
-//! so will the desktop app when it runs as a personal node.
+//! The mailbox's HTTP API. The server binary mounts this router, and so
+//! will the desktop app for its built-in mailbox.
 //!
 //! Open endpoints: `/.well-known/selfchat`, health, pairing (needs a
 //! one-time code), deposits and blob downloads (ciphertext only). Everything

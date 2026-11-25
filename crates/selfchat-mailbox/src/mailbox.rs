@@ -1,6 +1,6 @@
 //! Holding mail for friends: the allow-list, limits and keep-for.
 //!
-//! A node holds mail for its owners (by identity, as before) and for the
+//! A mailbox holds mail for its owners (by identity, as before) and for the
 //! inboxes on its allow-list ([`selfchat_proto::mailbox`]). Deposits for any
 //! other inbox are refused before anything is stored. The owner's devices
 //! change the settings with signed [`OwnerCommand`]s; people who run their
@@ -27,7 +27,7 @@ impl Node {
         self.vault().tag("inbox", inbox_id)
     }
 
-    /// This node's iroh id, base64url: what owner commands are bound to.
+    /// This mailbox's iroh id, base64url: what owner commands are bound to.
     pub async fn node_id(&self) -> Result<String> {
         let secret = self.node_secret().await?;
         let public = ed25519_dalek::SigningKey::from_bytes(&secret).verifying_key();
@@ -77,7 +77,7 @@ impl Node {
     }
 
     /// How long mail in the owners' own slots is kept, in ms (None: forever).
-    /// The node's configured time, unless an owner set one.
+    /// The mailbox's configured time, unless an owner set one.
     pub(crate) async fn owner_keep_ms(&self) -> Result<Option<i64>> {
         Ok(match self.stored_settings().await? {
             Some(s) => s.limits.keep.as_ms(),
@@ -248,7 +248,7 @@ impl Node {
     // Deposits -------------------------------------------------------------------
 
     /// Room for `size` more bytes in `slot`, under its own limit and the
-    /// node's total. Makes room by deleting the slot's oldest mail if the
+    /// mailbox's total. Makes room by deleting the slot's oldest mail if the
     /// owner chose that.
     pub(crate) async fn make_room(&self, slot: &str, slot_limit: Option<u64>, size: u64) -> Result<()> {
         let limits = self.limits().await?;
