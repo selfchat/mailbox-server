@@ -249,11 +249,13 @@ impl Node {
     /// owner chose that.
     pub(crate) async fn make_room(&self, slot: &str, slot_limit: Option<u64>, size: u64) -> Result<()> {
         let limits = self.limits().await?;
+        // Until the owner sets one, a total that keeps the disk from filling.
+        let total_limit = limits.total_bytes.unwrap_or(self.config().default_total_mail_bytes);
         loop {
             let used = self.slot_bytes(slot).await?;
             let total: i64 = sqlx::query("SELECT COALESCE(SUM(size), 0) FROM mail").fetch_one(self.db()).await?.get(0);
             let over_slot = slot_limit.is_some_and(|l| used + size > l);
-            let over_total = limits.total_bytes.is_some_and(|l| total as u64 + size > l);
+            let over_total = total as u64 + size > total_limit;
             if !over_slot && !over_total {
                 return Ok(());
             }
@@ -281,7 +283,8 @@ impl Node {
     pub(crate) async fn inbox_deposit_slot(&self, inbox_id: &str, size: u64) -> Result<String> {
         let slot = self.inbox_slot(inbox_id);
         let rule = self.inbox_rule(&slot).await?.ok_or(NodeError::NotHeld)?;
-        let limit = rule.limit_bytes.or(self.limits().await?.per_inbox_bytes);
+        // Until the owner sets one, each friend's inbox has a default limit.
+        let limit = rule.limit_bytes.or(self.limits().await?.per_inbox_bytes).or(Some(self.config().default_inbox_bytes));
         self.make_room(&slot, limit, size).await?;
         Ok(slot)
     }

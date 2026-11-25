@@ -122,6 +122,22 @@ impl Gifs {
         Ok((bytes[start..end].to_vec(), total))
     }
 
+    /// [`Self::part`] only from what's already fetched: for a friend's
+    /// later parts, which must never make the server fetch the GIF again.
+    pub fn cached_part(&self, id: &str, preview: bool, offset: u64, max: usize) -> Result<(Vec<u8>, u64)> {
+        let url = {
+            let f = self.found.lock().unwrap_or_else(|p| p.into_inner());
+            let found = f.0.get(id).ok_or(NodeError::NotFound)?;
+            if preview { found.preview.clone() } else { found.full.clone() }
+        };
+        let cache = self.cache.lock().unwrap_or_else(|p| p.into_inner());
+        let (_, bytes) = cache.iter().find(|(u, _)| *u == url).ok_or(NodeError::NotFound)?;
+        let total = bytes.len() as u64;
+        let start = offset.min(total) as usize;
+        let end = (start + max).min(bytes.len());
+        Ok((bytes[start..end].to_vec(), total))
+    }
+
     async fn fetch(&self, url: &str) -> Result<std::sync::Arc<Vec<u8>>> {
         if let Some((_, b)) = self.cache.lock().unwrap_or_else(|p| p.into_inner()).iter().find(|(u, _)| u == url) {
             return Ok(b.clone());

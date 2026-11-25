@@ -139,6 +139,12 @@ pub struct NodeConfig {
     /// Mail held per person before new mail is refused.
     pub max_mail_bytes_per_owner: u64,
     pub max_backup_bytes: u64,
+    /// Files kept for each owner, in total. 10 GB by default.
+    pub max_file_bytes_per_owner: u64,
+    /// Mail held for one friend's inbox, until the owner sets a limit.
+    pub default_inbox_bytes: u64,
+    /// All mail on the node together, until the owner sets a limit.
+    pub default_total_mail_bytes: u64,
     /// How many of each owner's backups are kept, newest first.
     pub backups_kept: usize,
     /// How long a pairing code stays valid.
@@ -159,6 +165,9 @@ impl NodeConfig {
             max_blob_bytes: 2 * 1024 * 1024 * 1024,
             max_mail_bytes_per_owner: 512 * 1024 * 1024,
             max_backup_bytes: 4 * 1024 * 1024 * 1024,
+            max_file_bytes_per_owner: 10 * 1024 * 1024 * 1024,
+            default_inbox_bytes: 64 * 1024 * 1024,
+            default_total_mail_bytes: 2 * 1024 * 1024 * 1024,
             backups_kept: 3,
             pairing_ttl_ms: 15 * 60 * 1000,
             rate_limits: limits::RateLimits::default(),
@@ -294,6 +303,12 @@ impl Node {
     /// holds mail for the inbox `key` collects, and they're within the
     /// limit.
     async fn friend_gifs_allowed(&self, key: &str) -> Result<()> {
+        let slot = self.friend_gifs_slot(key).await?;
+        self.allow(limits::Action::FriendGifs, &slot)
+    }
+
+    /// The inbox slot of a friend who may use GIF search here.
+    async fn friend_gifs_slot(&self, key: &str) -> Result<String> {
         if !self.shares_gifs() || !self.has_gifs() {
             return Err(NodeError::NotAllowed);
         }
@@ -301,7 +316,7 @@ impl Node {
         if self.inbox_rule(&slot).await?.is_none() {
             return Err(NodeError::NotHeld);
         }
-        self.allow(limits::Action::FriendGifs, &slot)
+        Ok(slot)
     }
 
     /// [`Node::gif_search`] for a friend this node holds mail for.
@@ -315,17 +330,20 @@ impl Node {
         Err(NodeError::Unsupported)
     }
 
-    /// [`Node::gif_part`] for a friend this node holds mail for.
+    /// [`Node::gif_part`] for a friend this node holds mail for. Every part
+    /// checks the friend's inbox key and counts against their limit (later
+    /// parts against a larger one), and only the first part may fetch the
+    /// GIF from the service: later ones are served from what it fetched.
     pub async fn gif_part_for(&self, key: &str, id: &str, preview: bool, offset: u64, max: usize) -> Result<(Vec<u8>, u64)> {
-        // Parts after the first don't count against the limit.
         if offset == 0 {
             self.friend_gifs_allowed(key).await?;
-        } else if !self.shares_gifs() {
-            return Err(NodeError::NotAllowed);
+        } else {
+            let slot = self.friend_gifs_slot(key).await?;
+            self.allow(limits::Action::FriendGifParts, &slot)?;
         }
         #[cfg(feature = "gifs")]
         if let Some(g) = &self.inner.gifs {
-            return g.part(id, preview, offset, max).await;
+            return if offset == 0 { g.part(id, preview, offset, max).await } else { g.cached_part(id, preview, offset, max) };
         }
         let _ = (id, preview, offset, max);
         Err(NodeError::Unsupported)
@@ -633,19 +651,7 @@ impl Node {
     /// doesn't hold mail for the recipient or there's no room.
     pub async fn deposit(&self, env: &Envelope) -> Result<String> {
         let json = serde_json::to_string(env).expect("envelope serializes");
-        let size = json.len() as u64;
-        let slot = match env.validate()? {
-            Recipient::Identity(id) => {
-                let identity = id.encode();
-                if !self.is_owner(&identity).await? {
-                    return Err(NodeError::UnknownRecipient);
-                }
-                let slot = self.owner_tag(&identity);
-                self.make_room(&slot, Some(self.inner.cfg.max_mail_bytes_per_owner), size).await?;
-                slot
-            }
-            Recipient::Inbox(id) => self.inbox_deposit_slot(&id, size).await?,
-        };
+        let slot = self.slot_with_room(env, json.len() as u64).await?;
         let id = uuid::Uuid::new_v4().to_string();
         sqlx::query("INSERT INTO mail (id, slot, envelope, size, received_at) VALUES (?, ?, ?, ?, ?)")
             .bind(&id)
@@ -656,6 +662,23 @@ impl Node {
             .execute(self.db())
             .await?;
         Ok(id)
+    }
+
+    /// Where mail `env` goes, once there's room for `size` more bytes under
+    /// its limits. Mail copied from a sibling counts against the same ones.
+    pub(crate) async fn slot_with_room(&self, env: &Envelope, size: u64) -> Result<String> {
+        Ok(match env.validate()? {
+            Recipient::Identity(id) => {
+                let identity = id.encode();
+                if !self.is_owner(&identity).await? {
+                    return Err(NodeError::UnknownRecipient);
+                }
+                let slot = self.owner_tag(&identity);
+                self.make_room(&slot, Some(self.inner.cfg.max_mail_bytes_per_owner), size).await?;
+                slot
+            }
+            Recipient::Inbox(id) => self.inbox_deposit_slot(&id, size).await?,
+        })
     }
 
     /// [`Self::deposit`] from a sender on the network: `device` is the
@@ -742,6 +765,7 @@ impl Node {
             final_path,
             hasher: blake3::Hasher::new(),
             size: 0,
+            used: 0,
         })
     }
 
@@ -808,10 +832,18 @@ impl Node {
         let Some(part) = self.upload_part(&format!("blob-{hash}"), offset, data, total).await? else {
             return Ok(false);
         };
-        let mut writer = self.blob_writer(owner, hash).await?;
-        let bytes = tokio::fs::read(&part).await?;
         let result = async {
-            writer.write(&bytes).await?;
+            let mut writer = self.blob_writer(owner, hash).await?;
+            // In parts, so a big file is never in memory all at once.
+            let mut f = tokio::fs::File::open(&part).await?;
+            let mut buf = vec![0u8; COPY_CHUNK];
+            loop {
+                let n = tokio::io::AsyncReadExt::read(&mut f, &mut buf).await?;
+                if n == 0 {
+                    break;
+                }
+                writer.write(&buf[..n]).await?;
+            }
             writer.finish().await
         }
         .await;
@@ -894,8 +926,7 @@ impl Node {
         let Some(part) = self.upload_part(&format!("backup-{identity}"), offset, data, total).await? else {
             return Ok(None);
         };
-        let bytes = tokio::fs::read(&part).await?;
-        let info = self.put_backup(identity, &bytes).await;
+        let info = self.put_backup_file(identity, &part, total).await;
         remove_if_exists(&part).await?;
         info.map(Some)
     }
@@ -919,21 +950,63 @@ impl Node {
         if bytes.len() as u64 > self.inner.cfg.max_backup_bytes {
             return Err(NodeError::TooLarge);
         }
+        let (owner, info) = self.next_backup(identity, bytes.len() as u64).await?;
+        files::write_sealed(self.vault(), &self.backup_path(&owner, info.updated_at), bytes).await?;
+        self.record_backup(&owner, &info).await
+    }
+
+    /// [`Self::put_backup`] from a finished upload on disk, copied in parts
+    /// so a big backup is never in memory all at once.
+    async fn put_backup_file(&self, identity: &str, src: &std::path::Path, size: u64) -> Result<BackupInfo> {
+        if size > self.inner.cfg.max_backup_bytes {
+            return Err(NodeError::TooLarge);
+        }
+        let (owner, info) = self.next_backup(identity, size).await?;
+        let path = self.backup_path(&owner, info.updated_at);
+        let tmp = path.with_extension(format!("tmp-{}", uuid::Uuid::new_v4()));
+        let copied = async {
+            let mut w = SealedWriter::create(self.vault(), tmp.clone()).await?;
+            let mut f = tokio::fs::File::open(src).await?;
+            let mut buf = vec![0u8; COPY_CHUNK];
+            loop {
+                let n = tokio::io::AsyncReadExt::read(&mut f, &mut buf).await?;
+                if n == 0 {
+                    break;
+                }
+                w.write(&buf[..n]).await?;
+            }
+            w.finish().await?;
+            tokio::fs::rename(&tmp, &path).await?;
+            Ok::<_, NodeError>(())
+        }
+        .await;
+        if copied.is_err() {
+            remove_if_exists(&tmp).await?;
+        }
+        copied?;
+        self.record_backup(&owner, &info).await
+    }
+
+    /// The owner's tag and the info for their next backup.
+    async fn next_backup(&self, identity: &str, size: u64) -> Result<(String, BackupInfo)> {
         let owner = self.owner_tag(identity);
-        let mut info = BackupInfo { size: bytes.len() as u64, updated_at: now_ms() };
+        let mut info = BackupInfo { size, updated_at: now_ms() };
         // Two backups in the same millisecond: keep them apart.
         if let Some(last) = self.backups_of(&owner).await?.first() {
             info.updated_at = info.updated_at.max(last.updated_at + 1);
         }
-        files::write_sealed(self.vault(), &self.backup_path(&owner, info.updated_at), bytes).await?;
+        Ok((owner, info))
+    }
+
+    async fn record_backup(&self, owner: &str, info: &BackupInfo) -> Result<BackupInfo> {
         sqlx::query("INSERT INTO backups (owner, updated_at, size) VALUES (?, ?, ?)")
-            .bind(&owner)
+            .bind(owner)
             .bind(info.updated_at)
             .bind(info.size as i64)
             .execute(self.db())
             .await?;
-        self.prune_backups(&owner, self.inner.cfg.backups_kept.max(1)).await?;
-        Ok(info)
+        self.prune_backups(owner, self.inner.cfg.backups_kept.max(1)).await?;
+        Ok(info.clone())
     }
 
     /// The owner's backups, newest first.
@@ -1010,6 +1083,7 @@ impl Node {
             sqlx::query("DELETE FROM blobs WHERE tag = ?").bind(tag).execute(self.db()).await?;
         }
         self.sweep_changes(now).await?;
+        self.sweep_uploads(now).await?;
         sqlx::query("DELETE FROM pairing_codes WHERE expires_at < ?")
             .bind(now - DAY_MS)
             .execute(self.db())
@@ -1018,6 +1092,42 @@ impl Node {
             mail,
             blobs: expired.len() as u64,
         })
+    }
+}
+
+/// Uploads are copied to their final place in parts this big.
+const COPY_CHUNK: usize = 1024 * 1024;
+
+/// Unfinished uploads untouched this long are deleted.
+const UPLOAD_IDLE_MS: i64 = DAY_MS;
+
+impl Node {
+    /// Deletes unfinished uploads nobody has added to for a day.
+    async fn sweep_uploads(&self, now: i64) -> Result<()> {
+        let dir = self.inner.cfg.data_dir.join("uploads");
+        let Ok(mut entries) = tokio::fs::read_dir(&dir).await else { return Ok(()) };
+        while let Some(e) = entries.next_entry().await? {
+            let Ok(meta) = e.metadata().await else { continue };
+            let modified = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_millis() as i64);
+            if meta.is_file() && now - modified > UPLOAD_IDLE_MS {
+                remove_if_exists(&e.path()).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Bytes of files kept for an owner (tag).
+    pub(crate) async fn owner_file_bytes(&self, owner: &str) -> Result<u64> {
+        let used: i64 = sqlx::query("SELECT COALESCE(SUM(size), 0) FROM blobs WHERE owner = ?")
+            .bind(owner)
+            .fetch_one(self.db())
+            .await?
+            .get(0);
+        Ok(used as u64)
     }
 }
 
@@ -1047,13 +1157,22 @@ pub struct BlobWriter {
     final_path: PathBuf,
     hasher: blake3::Hasher,
     size: u64,
+    /// The owner's other files, in bytes, when writing started.
+    used: u64,
 }
 
 impl BlobWriter {
     pub async fn write(&mut self, chunk: &[u8]) -> Result<()> {
+        if self.size == 0 {
+            self.used = self.node.owner_file_bytes(&self.owner).await?;
+        }
         self.size += chunk.len() as u64;
         if self.size > self.node.inner.cfg.max_blob_bytes {
             return Err(NodeError::TooLarge);
+        }
+        // Each owner's files together stay under their quota.
+        if self.used + self.size > self.node.inner.cfg.max_file_bytes_per_owner {
+            return Err(NodeError::Full);
         }
         self.hasher.update(chunk);
         self.file.write(chunk).await

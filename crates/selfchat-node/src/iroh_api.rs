@@ -149,14 +149,68 @@ impl NodeEndpoint {
     }
 }
 
-async fn accept_loop(endpoint: Endpoint, node: Arc<Node>) {
-    while let Some(incoming) = endpoint.accept().await {
-        let node = node.clone();
-        tokio::spawn(async move {
-            match incoming.await {
-                Ok(conn) => serve(conn, node).await,
-                Err(e) => tracing::debug!(error = %e, "incoming connection failed"),
+/// Open connections, in all.
+const MAX_CONNECTIONS: usize = 512;
+/// Open connections from one endpoint.
+const MAX_CONNECTIONS_PER_PEER: usize = 8;
+/// Requests one connection may have in progress at once.
+const MAX_STREAMS_PER_CONNECTION: usize = 16;
+/// How long a request may take to arrive.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+/// A connection with no new request for this long is closed.
+const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// Open connections by endpoint, so one sender can't hold them all.
+#[derive(Default)]
+struct Peers(std::sync::Mutex<std::collections::HashMap<String, usize>>);
+
+impl Peers {
+    fn enter(&self, peer: &str) -> bool {
+        let mut m = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        let n = m.entry(peer.to_owned()).or_default();
+        if *n >= MAX_CONNECTIONS_PER_PEER {
+            return false;
+        }
+        *n += 1;
+        true
+    }
+
+    fn leave(&self, peer: &str) {
+        let mut m = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(n) = m.get_mut(peer) {
+            *n -= 1;
+            if *n == 0 {
+                m.remove(peer);
             }
+        }
+    }
+}
+
+async fn accept_loop(endpoint: Endpoint, node: Arc<Node>) {
+    let slots = Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS));
+    let peers = Arc::new(Peers::default());
+    while let Some(incoming) = endpoint.accept().await {
+        // Full: refuse rather than queue.
+        let Ok(slot) = slots.clone().try_acquire_owned() else {
+            incoming.refuse();
+            continue;
+        };
+        let node = node.clone();
+        let peers = peers.clone();
+        tokio::spawn(async move {
+            let _slot = slot;
+            let conn = match tokio::time::timeout(REQUEST_TIMEOUT, incoming).await {
+                Ok(Ok(conn)) => conn,
+                Ok(Err(e)) => return tracing::debug!(error = %e, "incoming connection failed"),
+                Err(_) => return,
+            };
+            let peer = id_string(&conn.remote_id());
+            if !peers.enter(&peer) {
+                conn.close(0u32.into(), b"too many connections");
+                return;
+            }
+            serve(conn, node).await;
+            peers.leave(&peer);
         });
     }
 }
@@ -224,11 +278,16 @@ async fn read_frame(recv: &mut RecvStream) -> Option<Vec<u8>> {
 
 async fn serve(conn: Connection, node: Arc<Node>) {
     let remote = id_string(&conn.remote_id());
-    while let Ok((mut send, mut recv)) = conn.accept_bi().await {
+    let streams = Arc::new(tokio::sync::Semaphore::new(MAX_STREAMS_PER_CONNECTION));
+    while let Ok(Ok((mut send, mut recv))) = tokio::time::timeout(IDLE_TIMEOUT, conn.accept_bi()).await {
+        // A request waits here while the connection has too many going.
+        let Ok(permit) = streams.clone().acquire_owned().await else { break };
         let node = node.clone();
         let remote = remote.clone();
         tokio::spawn(async move {
-            let response = match read_frame(&mut recv).await.and_then(|b| decode_frame_body::<NodeRequest>(&b).ok()) {
+            let _permit = permit;
+            let request = tokio::time::timeout(REQUEST_TIMEOUT, read_frame(&mut recv)).await.ok().flatten();
+            let response = match request.and_then(|b| decode_frame_body::<NodeRequest>(&b).ok()) {
                 Some(req) => handle(&node, &remote, req).await,
                 None => NodeResponse::Error { message: "Couldn't read that request.".into(), retry: false, code: None },
             };
@@ -434,12 +493,18 @@ async fn sync_with(endpoint: &Endpoint, node: &Node, sibling: EndpointAddr) -> R
         };
         count += changes.len();
         for wanted in node.apply_sync(&name, changes).await? {
-            let mut bytes = Vec::with_capacity(wanted.info.size as usize);
+            // Grows as parts arrive, never past what was announced (which
+            // apply_sync already checked against the backup limit).
+            node.backup_acceptable(&wanted.info)?;
+            let mut bytes = Vec::new();
             while (bytes.len() as u64) < wanted.info.size {
                 let req = NodeRequest::SyncBackup { identity: wanted.identity.clone(), at: wanted.info.updated_at, offset: bytes.len() as u64 };
                 match ask(endpoint, sibling.clone(), &req).await? {
                     NodeResponse::Part { data, .. } if !data.is_empty() => bytes.extend(selfchat_proto::dm::decode_bytes(&data)?),
                     _ => break,
+                }
+                if bytes.len() as u64 > wanted.info.size {
+                    break;
                 }
             }
             node.store_synced_backup(&wanted.identity, &wanted.info, &bytes).await?;

@@ -4,8 +4,14 @@
 //! Each sender gets a bucket that refills at a steady rate: over HTTP the
 //! sender is the client's IP address, over iroh the connecting endpoint.
 //! Buckets live in memory only, so nothing about senders is written down.
+//!
+//! The table has a fixed size: once it's full, new senders share one
+//! bucket, so making up senders can't use up memory or push out anyone
+//! already counted. IPv6 addresses count per /64, which one home or
+//! server usually gets whole.
 
 use std::collections::HashMap;
+use std::net::Ipv6Addr;
 use std::sync::Mutex;
 use std::time::Instant;
 
@@ -17,6 +23,8 @@ pub enum Action {
     Pair,
     /// A friend's GIF search (or GIF) through this mailbox.
     FriendGifs,
+    /// A later part of a GIF for a friend.
+    FriendGifParts,
 }
 
 /// Requests per minute each sender may make, by action. Zero turns a
@@ -43,6 +51,8 @@ impl RateLimits {
             Action::ClaimKeyPackages => self.claims_per_minute,
             Action::Pair => self.pair_attempts_per_minute,
             Action::FriendGifs => self.friend_gifs_per_minute,
+            // A GIF comes in a handful of parts.
+            Action::FriendGifParts => self.friend_gifs_per_minute.saturating_mul(8),
         }
     }
 }
@@ -54,15 +64,36 @@ struct Bucket {
 
 pub struct Limiter {
     limits: RateLimits,
-    buckets: Mutex<HashMap<(Action, String), Bucket>>,
+    table: Mutex<Table>,
+}
+
+struct Table {
+    buckets: HashMap<(Action, String), Bucket>,
+    /// When idle senders were last forgotten.
+    swept: Option<Instant>,
 }
 
 /// Forget senders idle this long; their bucket would be full anyway.
 const IDLE_SECS: f64 = 120.0;
+/// Most senders counted one by one.
+const MAX_SENDERS: usize = 10_000;
+/// Where new senders go while the table is full.
+const OVERFLOW: &str = "(everyone else)";
+
+/// The sender as counted: IPv6 addresses by their /64.
+fn sender_key(sender: &str) -> String {
+    match sender.parse::<Ipv6Addr>() {
+        Ok(ip) if ip.to_ipv4_mapped().is_none() => {
+            let s = ip.segments();
+            format!("{:x}:{:x}:{:x}:{:x}::/64", s[0], s[1], s[2], s[3])
+        }
+        _ => sender.to_owned(),
+    }
+}
 
 impl Limiter {
     pub fn new(limits: RateLimits) -> Self {
-        Self { limits, buckets: Mutex::new(HashMap::new()) }
+        Self { limits, table: Mutex::new(Table { buckets: HashMap::new(), swept: None }) }
     }
 
     /// Takes one request from `sender`'s bucket for `action`. False if it's
@@ -78,11 +109,19 @@ impl Limiter {
         }
         let rate = per_minute as f64 / 60.0;
         let cap = (per_minute as f64 / 2.0).max(1.0);
-        let mut buckets = self.buckets.lock().expect("limiter lock");
-        if buckets.len() > 10_000 {
-            buckets.retain(|_, b| now.duration_since(b.at).as_secs_f64() < IDLE_SECS);
+        let mut table = self.table.lock().expect("limiter lock");
+        let mut key = (action, sender_key(sender));
+        if !table.buckets.contains_key(&key) && table.buckets.len() >= MAX_SENDERS {
+            // Forget idle senders, at most once a second.
+            if table.swept.is_none_or(|t| now.duration_since(t).as_secs_f64() >= 1.0) {
+                table.buckets.retain(|_, b| now.duration_since(b.at).as_secs_f64() < IDLE_SECS);
+                table.swept = Some(now);
+            }
+            if table.buckets.len() >= MAX_SENDERS {
+                key = (action, OVERFLOW.to_owned());
+            }
         }
-        let b = buckets.entry((action, sender.to_owned())).or_insert(Bucket { tokens: cap, at: now });
+        let b = table.buckets.entry(key).or_insert(Bucket { tokens: cap, at: now });
         b.tokens = (b.tokens + now.duration_since(b.at).as_secs_f64() * rate).min(cap);
         b.at = now;
         if b.tokens >= 1.0 {
@@ -110,5 +149,29 @@ mod tests {
         assert!(l.allow_at(Action::Deposit, "a", t + Duration::from_secs(2)), "one a second comes back");
         assert!((0..1000).all(|_| l.allow_at(Action::ClaimKeyPackages, "a", t)), "zero is off");
         assert_eq!((0..10).filter(|_| l.allow_at(Action::Pair, "a", t)).count(), 2);
+    }
+
+    #[test]
+    fn ipv6_counts_per_64() {
+        let l = Limiter::new(RateLimits { deposits_per_minute: 2, ..Default::default() });
+        let t = Instant::now();
+        assert!(l.allow_at(Action::Deposit, "2001:db8:1:2::1", t));
+        assert!(!l.allow_at(Action::Deposit, "2001:db8:1:2::ffff", t), "same /64, same bucket");
+        assert!(l.allow_at(Action::Deposit, "2001:db8:1:3::1", t));
+    }
+
+    #[test]
+    fn the_table_stays_the_same_size() {
+        let l = Limiter::new(RateLimits { deposits_per_minute: 2, ..Default::default() });
+        let t = Instant::now();
+        assert!(l.allow_at(Action::Deposit, "known", t));
+        for i in 0..MAX_SENDERS + 500 {
+            l.allow_at(Action::Deposit, &format!("made-up-{i}"), t);
+        }
+        assert!(l.table.lock().unwrap().buckets.len() <= MAX_SENDERS + 1);
+        // Made-up senders share one bucket, which is empty now...
+        assert!(!l.allow_at(Action::Deposit, "another-made-up", t));
+        // ...and a sender counted before isn't pushed out.
+        assert!(l.table.lock().unwrap().buckets.contains_key(&(Action::Deposit, "known".to_owned())));
     }
 }
