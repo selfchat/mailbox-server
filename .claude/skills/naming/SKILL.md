@@ -122,8 +122,13 @@ communities have voice channels instead.
 | **missed call** | A call nobody answered. It shows in the chat for both people. | `CallOutcome::Missed` | unanswered call |
 | **Mute microphone**, **Unmute microphone** | Stopping your voice reaching the call, and letting it through again. Only ever with "microphone": **mute** on its own is for chats. | `microphone` | turn off microphone, mic off, silence |
 | **Turn off sound**, **Turn on sound** | Hearing nothing from a call; your microphone turns off too, and comes back as it was when you turn sound on. Unmuting the microphone turns sound back on. | `deafened`, `set_deafened` | deafen, undeafen, mute speaker |
-| **microphone**, **speaker** | The devices a call uses: the microphone you talk into, and where you hear the call (built-in speakers, headphones or Bluetooth). Picked under **Microphone and speaker** (the arrow next to the microphone button); **Same as the system** follows the computer's own choice. | `microphone`, `speaker`, `CallDevices` | input, output, audio device, mic |
-| **Call details** | The numbers behind a call, for the curious: how it's connected, round trip, jitter, packet loss, sending and receiving rates, levels and codec. Opened from the call bar. | `CallStats`, `call_stats` | stats for nerds, diagnostics, debug info, statistics (on screen) |
+| **microphone**, **speaker** | The devices a call uses: the microphone you talk into, and where you hear the call (built-in speakers, headphones or Bluetooth). Picked in **Settings › Voice and video**, or from the arrows next to the call's buttons; **Same as the system** follows the computer's own choice. | `microphone`, `speaker`, `CallDevices` | input, output, audio device, mic |
+| **Call details** | The numbers behind a call, for the curious: how it's connected, round trip, jitter, packet loss, sending and receiving rates, levels, codec, the path's networks and the safety codes to compare. Opened from the call bar. | `CallStats`, `call_stats` | stats for nerds, diagnostics, debug info, statistics (on screen) |
+| **push to talk** | Your voice is sent only while you hold a key you choose. | `PushToTalk`, `talk`, `ptt` (sound names) | hold to talk, PTT (on screen) |
+| **voice activity** | Your voice is sent while you're talking: louder than the **sensitivity**, which is automatic unless you set it. | `VoiceActivity`, `sensitivity_db` | voice detection, VAD, input sensitivity, input mode (on screen: **Send your voice**) |
+| **noise suppression**, **echo cancellation**, **automatic gain control** | What selfchat does to your microphone's sound, each its own switch; together, **sound processing**. | `Processing` | noise cancelling, noise reduction, AEC, AGC (on screen) |
+| **microphone test**, **Hear yourself** | Trying your microphone outside a call: a level meter, and your own voice played back. | `MicTest` | mic check, loopback, monitoring |
+| **Reconnecting…** | A call whose connection dropped, while selfchat gets it back. If it can't, the call ends as dropped. | `reconnecting`, `reconnected` | rejoining, retrying |
 
 ## Communities (community servers)
 
@@ -211,7 +216,7 @@ The page names, in sidebar order. Code ids in brackets; links use
 
 - You: **Profile** (`profile`), **Recovery words** (`recovery`), **Your devices** (`devices`)
 - Privacy and safety: **Privacy** (`privacy`, with sub-pages, #94), **Blocked and ignored** (`blocked`; "Blocked people" until #94)
-- Messages: **Sounds** (`sounds`), **Files** (`media`)
+- Messages: **Sounds** (`sounds`), **Voice and video** (`voice`), **Files** (`media`)
 - Mailbox and backups: **Mailbox** (`node`, one sub-page per mailbox, and **Hold messages for friends** at `node/friends`), **Backups** (`backups`), **Connection check** (`connection`)
 - This device: **Running in the background** (`background`), **Storage** (`storage`), **Appearance** (`appearance`), **About and updates** (`about`)
 
