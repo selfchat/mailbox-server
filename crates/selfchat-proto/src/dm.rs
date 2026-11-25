@@ -89,7 +89,8 @@ pub enum Request {
     /// for their devices that are offline: mailboxes never read what an
     /// envelope carries.
     Own { from: DeviceCert, sealed: String },
-    /// From 0.20: "I'm calling you" in a direct chat. Sent straight to each
+    /// From 0.20: "I'm calling you" in a direct chat; from 0.23 also in a
+    /// group, sent to every member's devices (see [`crate::call`]). Sent straight to each
     /// of the friend's devices and never stored or relayed. Each device that
     /// answers [`Response::Ok`] rings until the caller sends
     /// [`Self::CallEnd`], or for at most [`RING_SECS`] plus a little. To
@@ -348,6 +349,21 @@ pub enum AppMessage {
         /// How long they talked, for [`CallOutcome::Answered`].
         #[serde(default, skip_serializing_if = "is_zero")]
         duration_ms: u64,
+    },
+    /// From 0.23: who's in the group call going on in this group
+    /// ([`crate::call`]). Sent in the group by a device in the call whenever
+    /// someone joins or leaves, so every member's devices can show the call
+    /// and join it late with `call`. `people` are identities; empty means
+    /// the call is over. Apps keep the newest by `at`. Older apps read it as
+    /// [`Self::Unknown`].
+    #[serde(rename_all = "camelCase")]
+    GroupCall {
+        call: String,
+        /// When the call started, in milliseconds since the epoch.
+        started_at: i64,
+        /// When this update was sent, to keep the newest.
+        at: i64,
+        people: Vec<String>,
     },
     /// A kind of message from a newer app. Ignored, so new kinds never
     /// break older apps.
@@ -742,7 +758,8 @@ mod delete_tests {
         });
         let reply = AppMessage::MailboxReply(MailboxReply { id: "o1".into(), accept: true, inbox: Some("x".into()) });
         let stop = AppMessage::MailboxStop { mailbox: "node".into() };
-        for m in [AppMessage::Delete { id: "m1".into() }, offer, reply, stop] {
+        let call = AppMessage::GroupCall { call: "c1".into(), started_at: 1, at: 2, people: vec!["alice".into()] };
+        for m in [AppMessage::Delete { id: "m1".into() }, offer, reply, stop, call] {
             let json = serde_json::to_string(&m).unwrap();
             assert_eq!(serde_json::from_str::<OldAppMessage>(&json).unwrap(), OldAppMessage::Unknown, "{json}");
             assert_eq!(serde_json::from_str::<AppMessage>(&json).unwrap(), m);

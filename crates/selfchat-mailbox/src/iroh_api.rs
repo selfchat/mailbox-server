@@ -391,7 +391,7 @@ pub async fn handle(node: &Node, remote: &str, req: MailboxRequest) -> MailboxRe
                 check_cert(&cert, remote)?;
                 let owner = node.authorize(&cert).await?;
                 let bytes = part_bytes(&data)?;
-                node.put_backup_part(&owner, offset, &bytes, total).await?;
+                node.put_backup_part(&owner, &cert.device, offset, &bytes, total).await?;
                 MailboxResponse::Ok
             }
             MailboxRequest::GetBackup { cert, offset } => {

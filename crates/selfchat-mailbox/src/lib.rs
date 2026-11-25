@@ -971,11 +971,14 @@ impl Node {
     }
 
     /// Stores part of the owner's backup; replaces the old one once complete.
-    pub async fn put_backup_part(&self, identity: &str, offset: u64, data: &[u8], total: u64) -> Result<Option<BackupInfo>> {
+    /// One part of a backup from `device`. Each device's unfinished upload is
+    /// kept apart, so two devices backing up at once can't mix their parts.
+    pub async fn put_backup_part(&self, identity: &str, device: &str, offset: u64, data: &[u8], total: u64) -> Result<Option<BackupInfo>> {
         if total > self.inner.cfg.max_backup_bytes {
             return Err(NodeError::TooLarge);
         }
-        let Some(part) = self.upload_part(&format!("backup-{identity}"), offset, data, total).await? else {
+        let name = format!("backup-{}-{identity}", self.device_tag(device));
+        let Some(part) = self.upload_part(&name, offset, data, total).await? else {
             return Ok(None);
         };
         let info = self.put_backup_file(identity, &part, total).await;
