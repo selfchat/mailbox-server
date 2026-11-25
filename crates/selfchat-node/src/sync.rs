@@ -22,7 +22,11 @@ use selfchat_proto::mailbox::{InboxRule, MailboxSettings, OwnerCommand};
 use selfchat_proto::node::SyncChange;
 use sqlx::Row;
 
-use crate::{files, Node, NodeError, Result, DAY_MS};
+use crate::{files, now_ms, Node, NodeError, Result, DAY_MS};
+
+/// How far ahead of this server's clock a sibling's backup may be dated.
+/// Anything later is refused, so a made-up date can't push out real backups.
+const CLOCK_SKEW_MS: i64 = 10 * 60 * 1000;
 
 /// A backup a sibling has that this node doesn't, to fetch in parts.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -176,7 +180,7 @@ impl Node {
                     }
                 }
                 SyncChange::Backup { identity, info } => {
-                    if self.owner_tag(&identity) == first && self.is_owner(&identity).await? {
+                    if self.backup_acceptable(&info).is_ok() && self.owner_tag(&identity) == first && self.is_owner(&identity).await? {
                         let have = self.backups_of(&self.owner_tag(&identity)).await?.iter().any(|b| b.updated_at == info.updated_at);
                         if !have {
                             wanted.push(WantedBackup { identity, info });
@@ -190,18 +194,22 @@ impl Node {
     }
 
     async fn apply_mail(&self, first: &str, id: &str, envelope: &Envelope, received_at: i64) -> Result<()> {
-        let slot = match envelope.validate() {
-            Ok(Recipient::Identity(identity))
-                if self.owner_tag(&identity.encode()) == first && self.is_owner(&identity.encode()).await? =>
-            {
-                self.owner_tag(&identity.encode())
-            }
-            Ok(Recipient::Inbox(inbox)) if self.inbox_owner(&self.inbox_slot(&inbox)).await?.as_deref() == Some(first) => {
-                self.inbox_slot(&inbox)
-            }
-            _ => return Ok(()),
+        let ours = match envelope.validate() {
+            Ok(Recipient::Identity(identity)) => self.owner_tag(&identity.encode()) == first,
+            Ok(Recipient::Inbox(inbox)) => self.inbox_owner(&self.inbox_slot(&inbox)).await?.as_deref() == Some(first),
+            Err(_) => false,
         };
+        let have = sqlx::query("SELECT 1 FROM mail WHERE id = ?").bind(id).fetch_optional(self.db()).await?.is_some();
+        if !ours || have {
+            return Ok(());
+        }
         let json = serde_json::to_string(envelope).expect("envelope serializes");
+        // The same limits as mail left here directly; over them, it's skipped.
+        let slot = match self.slot_with_room(envelope, json.len() as u64).await {
+            Ok(slot) => slot,
+            Err(NodeError::Full | NodeError::NotHeld | NodeError::UnknownRecipient) => return Ok(()),
+            Err(e) => return Err(e),
+        };
         sqlx::query("INSERT OR IGNORE INTO mail (id, slot, envelope, size, received_at) VALUES (?, ?, ?, ?, ?)")
             .bind(id)
             .bind(&slot)
@@ -240,19 +248,12 @@ impl Node {
 
     /// Takes the owner's settings from a sibling, changing only what
     /// differs, so the nodes settle instead of copying back and forth.
-    async fn apply_settings(&self, first: &str, from: &str, theirs: MailboxSettings) -> Result<()> {
+    /// A sibling never adds siblings here: only the owner lists them, so
+    /// trust doesn't spread to servers nobody here added.
+    async fn apply_settings(&self, first: &str, _from: &str, theirs: MailboxSettings) -> Result<()> {
         let mut mine = self.stored_settings().await?.unwrap_or_default();
-        let mut siblings = theirs.siblings.clone();
-        siblings.push(from.to_owned());
-        let me = self.node_id().await?;
-        siblings.retain(|s| *s != me);
-        siblings.sort();
-        siblings.dedup();
-        let mut current_siblings = mine.siblings.clone();
-        current_siblings.sort();
-        if mine.limits != theirs.limits || current_siblings != siblings {
+        if mine.limits != theirs.limits {
             mine.limits = theirs.limits.clone();
-            mine.siblings = siblings;
             self.store_settings(&mine).await?;
         }
         // Only the first owner's inboxes: other owners' stay as they are.
@@ -272,8 +273,21 @@ impl Node {
         Ok(())
     }
 
+    /// Whether a sibling's backup may be kept here: no bigger than an
+    /// upload may be, and not dated in the future.
+    pub fn backup_acceptable(&self, info: &BackupInfo) -> Result<()> {
+        if info.size > self.config().max_backup_bytes {
+            return Err(NodeError::TooLarge);
+        }
+        if info.updated_at > now_ms() + CLOCK_SKEW_MS {
+            return Err(NodeError::NotAllowed);
+        }
+        Ok(())
+    }
+
     /// Keeps a backup fetched from a sibling, as it was made there.
     pub async fn store_synced_backup(&self, identity: &str, info: &BackupInfo, bytes: &[u8]) -> Result<()> {
+        self.backup_acceptable(info)?;
         if bytes.len() as u64 != info.size || !self.is_owner(identity).await? {
             return Err(NodeError::HashMismatch);
         }
