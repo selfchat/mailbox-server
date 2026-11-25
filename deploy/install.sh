@@ -13,11 +13,19 @@ set -eu
 REPO="selfchat/server-releases"
 PREFIX="/usr/local/bin"
 
+# The key selfchat's releases are signed with (Ed25519). Every download is
+# checked against it before it's installed, so a changed file on the way
+# or on the download server is refused.
+SIGNING_KEY="-----BEGIN PUBLIC KEY-----
+MCowBQYDK2VwAyEAoP77+3xpFYlLPzHM5ZSFUQVyqFrHGOCByfo9QSZD8mk=
+-----END PUBLIC KEY-----"
+
 say() { printf '%s\n' "$*"; }
 fail() { say "selfchat: $*" >&2; exit 1; }
 
 [ "$(uname -s)" = "Linux" ] || fail "selfchat-server runs on Linux. On Windows or macOS, use the built-in mailbox in the app instead."
 command -v curl >/dev/null 2>&1 || fail "This needs curl. Install it and run this again."
+command -v openssl >/dev/null 2>&1 || fail "This needs openssl (3.0 or newer) to check the download. Install it and run this again."
 
 case "$(uname -m)" in
   x86_64 | amd64) ARCH="x86_64" ;;
@@ -44,10 +52,18 @@ BASE="https://github.com/$REPO/releases/download/$TAG"
 say "Downloading selfchat-server ${TAG#server-v} for $ARCH…"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
+printf '%s\n' "$SIGNING_KEY" > "$TMP/signing.pub"
+
+# Downloads a release file and its signature, and checks it.
+fetch() {
+  curl -fsSL "$BASE/$1" -o "$TMP/$1" || fail "Couldn't download $BASE/$1."
+  curl -fsSL "$BASE/$1.sig" -o "$TMP/$1.sig" || fail "Couldn't download the signature for $1."
+  openssl pkeyutl -verify -pubin -inkey "$TMP/signing.pub" -rawin -in "$TMP/$1" -sigfile "$TMP/$1.sig" >/dev/null 2>&1 \
+    || fail "$1 isn't signed by selfchat, so it wasn't installed. (With openssl older than 3.0 this check can't run: update it and try again.)"
+}
+
 BIN="selfchat-server-$ARCH-linux"
-curl -fsSL "$BASE/$BIN" -o "$TMP/$BIN" || fail "Couldn't download $BASE/$BIN."
-curl -fsSL "$BASE/$BIN.sha256" -o "$TMP/$BIN.sha256" || fail "Couldn't download the checksum."
-(cd "$TMP" && sha256sum -c "$BIN.sha256" >/dev/null 2>&1) || fail "The download didn't match its checksum, so it wasn't installed."
+fetch "$BIN"
 $SUDO install -m 0755 "$TMP/$BIN" "$PREFIX/selfchat-server"
 
 if ! id selfchat >/dev/null 2>&1; then
@@ -68,7 +84,7 @@ if [ -n "${SELFCHAT_SETUP:-}" ]; then
 fi
 
 if command -v systemctl >/dev/null 2>&1; then
-  curl -fsSL "$BASE/selfchat.service" -o "$TMP/selfchat.service" || fail "Couldn't download the service file."
+  fetch selfchat.service
   $SUDO install -m 0644 "$TMP/selfchat.service" /etc/systemd/system/selfchat.service
   $SUDO systemctl daemon-reload
   $SUDO systemctl enable selfchat >/dev/null 2>&1
