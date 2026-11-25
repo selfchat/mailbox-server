@@ -72,7 +72,7 @@ async fn backups_upload_in_parts_and_restore() {
     let total = backup.len() as u64;
     let mut info = None;
     for (i, part) in backup.chunks(1_000_000).enumerate() {
-        info = node.put_backup_part(&cert.identity, (i * 1_000_000) as u64, part, total).await.unwrap();
+        info = node.put_backup_part(&cert.identity, &cert.device, (i * 1_000_000) as u64, part, total).await.unwrap();
     }
     let info = info.expect("done after the last part");
     assert_eq!(info.size, total);
@@ -157,4 +157,23 @@ async fn a_server_with_its_own_relay_says_where_it_is() {
     let f = node.features();
     assert!(f.contains(&"relay".to_owned()));
     assert!(f.contains(&"relay=https://relay.example.org/".to_owned()));
+}
+
+#[tokio::test]
+async fn two_devices_backing_up_at_once_dont_mix_their_parts() {
+    let (_dir, node, _, cert) = node_with(|_| {}).await;
+    let laptop: Vec<u8> = vec![1; 2_000_000];
+    let phone: Vec<u8> = vec![2; 2_000_000];
+    let total = 2_000_000u64;
+    // Their parts arrive interleaved.
+    node.put_backup_part(&cert.identity, "laptop", 0, &laptop[..1_000_000], total).await.unwrap();
+    node.put_backup_part(&cert.identity, "phone", 0, &phone[..1_000_000], total).await.unwrap();
+    let from_laptop = node.put_backup_part(&cert.identity, "laptop", 1_000_000, &laptop[1_000_000..], total).await.unwrap();
+    assert!(from_laptop.is_some(), "the laptop's backup is complete");
+    let (bytes, _) = node.read_backup(&cert.identity, 0, 3_000_000).await.unwrap();
+    assert_eq!(bytes, laptop);
+    let from_phone = node.put_backup_part(&cert.identity, "phone", 1_000_000, &phone[1_000_000..], total).await.unwrap();
+    assert!(from_phone.is_some(), "the phone's backup is complete too");
+    let (bytes, _) = node.read_backup(&cert.identity, 0, 3_000_000).await.unwrap();
+    assert_eq!(bytes, phone);
 }
