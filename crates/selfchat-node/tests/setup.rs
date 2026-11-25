@@ -19,7 +19,7 @@ const KEY: [u8; 32] = [42; 32];
 
 async fn start_node(dir: &std::path::Path) -> (Node, NodeEndpoint) {
     let node = Node::open(NodeConfig::new(dir)).await.unwrap();
-    let cfg = IrohConfig { relays: false, dht: false, mdns: false, localhost_only: true };
+    let cfg = IrohConfig { relays: false, own_relay: None, dht: false, mdns: false, localhost_only: true };
     let ep = NodeEndpoint::start(node.clone(), cfg).await.unwrap();
     (node, ep)
 }

@@ -139,6 +139,58 @@ struct RunArgs {
     /// through this server, so KLIPY never sees who's searching.
     #[arg(long, env = "SELFCHAT_KLIPY_KEY", hide_env_values = true)]
     klipy_key: Option<String>,
+
+    /// Also run a relay, under this hostname (it must point at this
+    /// server): your apps, and friends reaching you, connect through it
+    /// when they can't connect directly, instead of iroh's public relays.
+    /// Needs ports 80 and 443 open; the certificate comes from Let's
+    /// Encrypt. No domain? `<your-ip-with-dashes>.sslip.io` works.
+    #[arg(long, env = "SELFCHAT_RELAY_HOSTNAME")]
+    relay_hostname: Option<String>,
+
+    /// An email address Let's Encrypt can write to about the certificate.
+    #[arg(long, env = "SELFCHAT_RELAY_CONTACT")]
+    relay_contact: Option<String>,
+
+    /// Ports the relay listens on: plain HTTP (for the certificate and
+    /// captive-portal checks) and HTTPS.
+    #[arg(long, env = "SELFCHAT_RELAY_HTTP_PORT", default_value_t = 80)]
+    relay_http_port: u16,
+    #[arg(long, env = "SELFCHAT_RELAY_HTTPS_PORT", default_value_t = 443)]
+    relay_https_port: u16,
+}
+
+/// The relay's own traffic limit for each connected app, so one can't use
+/// all of the server's bandwidth.
+const RELAY_BYTES_PER_SEC: u32 = 4 * 1024 * 1024;
+
+/// Starts the built-in relay. Returns its URL and a handle that keeps it
+/// running.
+async fn start_relay(args: &RunArgs, data_dir: &std::path::Path) -> Result<Option<(iroh::RelayUrl, iroh_relay::server::Server)>> {
+    use iroh_relay::server as relay;
+    let Some(host) = args.relay_hostname.as_deref().map(str::trim).filter(|h| !h.is_empty()) else {
+        return Ok(None);
+    };
+    let url: iroh::RelayUrl = format!("https://{host}").parse().context("--relay-hostname isn't a hostname")?;
+    let server_config = rustls::ServerConfig::builder_with_provider(std::sync::Arc::new(rustls::crypto::ring::default_provider()))
+        .with_safe_default_protocol_versions()
+        .context("TLS setup")?
+        .with_no_client_auth();
+    let mut acme = relay::AcmeConfig::letsencrypt(true).domains(vec![host.to_owned()]).cache_path(data_dir.join("relay-certs"));
+    if let Some(c) = args.relay_contact.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
+        acme = acme.contact(vec![format!("mailto:{c}")]);
+    }
+    let cert = relay::CertConfig::LetsEncrypt { acme_config: acme, server_config_builder: server_config };
+    let mut relay_config = relay::RelayConfig::new(SocketAddr::from(([0, 0, 0, 0], args.relay_http_port)));
+    relay_config.tls = Some(relay::TlsConfig::new(SocketAddr::from(([0, 0, 0, 0], args.relay_https_port)), cert));
+    relay_config.limits.client_rx = std::num::NonZeroU32::new(RELAY_BYTES_PER_SEC).map(relay::ClientRateLimit::new);
+    let mut config = relay::ServerConfig::default();
+    config.relay = Some(relay_config);
+    let server = relay::Server::spawn(config)
+        .await
+        .with_context(|| format!("couldn't start the relay. Are ports {} and {} free and open?", args.relay_http_port, args.relay_https_port))?;
+    tracing::info!(%url, "relay running");
+    Ok(Some((url, server)))
 }
 
 #[derive(clap::Args)]
@@ -268,6 +320,9 @@ fn default_key_file() -> &'static str {
 /// The storage key, from `--storage-key` or the key file (made if missing).
 fn storage_key(cli: &Cli) -> Result<StorageKey> {
     if let Some(k) = &cli.storage_key {
+        if std::env::args().any(|a| a == "--storage-key" || a.starts_with("--storage-key=")) {
+            eprintln!("selfchat: --storage-key shows in the list of running programs; use SELFCHAT_STORAGE_KEY or --storage-key-file instead.");
+        }
         return StorageKey::decode(k).context("SELFCHAT_STORAGE_KEY isn't a storage key (32 bytes, base64url)");
     }
     let path = &cli.storage_key_file;
@@ -308,6 +363,10 @@ async fn main() -> Result<()> {
         no_iroh: false,
         setup: None,
         klipy_key: std::env::var("SELFCHAT_KLIPY_KEY").ok(),
+        relay_hostname: std::env::var("SELFCHAT_RELAY_HOSTNAME").ok(),
+        relay_contact: std::env::var("SELFCHAT_RELAY_CONTACT").ok(),
+        relay_http_port: std::env::var("SELFCHAT_RELAY_HTTP_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(80),
+        relay_https_port: std::env::var("SELFCHAT_RELAY_HTTPS_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(443),
     }));
     match command {
         Command::Run(args) => run(&cli, args).await,
@@ -411,11 +470,19 @@ async fn run(cli: &Cli, args: RunArgs) -> Result<()> {
         None => None,
     };
 
+    // The built-in relay, if any, runs until the server stops.
+    let _relay_server;
     // Reachable over iroh by the node's key: no domain or open port needed.
     let iroh = if args.no_iroh {
+        _relay_server = None;
         None
     } else {
-        let mut iroh = NodeEndpoint::start(node.clone(), IrohConfig::default())
+        let relay = start_relay(&args, &data_dir).await?;
+        let own_relay = relay.as_ref().map(|(url, _)| url.clone());
+        node.set_own_relay(own_relay.as_ref().map(|u| u.to_string()));
+        // Kept for as long as the server runs.
+        _relay_server = relay.map(|(_, server)| server);
+        let mut iroh = NodeEndpoint::start(node.clone(), IrohConfig { own_relay, ..IrohConfig::default() })
             .await
             .context("couldn't start the iroh endpoint")?;
         if let Some(token) = setup {

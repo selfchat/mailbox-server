@@ -50,7 +50,7 @@ impl Client {
 async fn pair_deposit_fetch_and_key_packages() {
     let dir = tempfile::tempdir().unwrap();
     let node = Node::open(NodeConfig::new(dir.path())).await.unwrap();
-    let cfg = IrohConfig { relays: false, dht: false, mdns: false, localhost_only: true };
+    let cfg = IrohConfig { relays: false, own_relay: None, dht: false, mdns: false, localhost_only: true };
     let endpoint = NodeEndpoint::start(node.clone(), cfg).await.unwrap();
     let addr = endpoint.addr();
 
@@ -89,7 +89,8 @@ async fn pair_deposit_fetch_and_key_packages() {
     let claim = NodeRequest::ClaimKeyPackages { identity: me.identity().id().encode() };
     assert_eq!(stranger.ask(&claim).await, NodeResponse::KeyPackages { key_packages: vec!["kp1".into()] });
     assert_eq!(stranger.ask(&claim).await, NodeResponse::KeyPackages { key_packages: vec!["kp2".into()] });
-    assert_eq!(stranger.ask(&claim).await, NodeResponse::KeyPackages { key_packages: vec![] });
+    // The last one is kept, so the device can always be reached.
+    assert_eq!(stranger.ask(&claim).await, NodeResponse::KeyPackages { key_packages: vec!["kp2".into()] });
 
     endpoint.shutdown().await;
 }
@@ -100,7 +101,7 @@ async fn files_and_backups_in_parts() {
     use selfchat_proto::node::PART_BYTES;
     let dir = tempfile::tempdir().unwrap();
     let node = Node::open(NodeConfig::new(dir.path())).await.unwrap();
-    let cfg = IrohConfig { relays: false, dht: false, mdns: false, localhost_only: true };
+    let cfg = IrohConfig { relays: false, own_relay: None, dht: false, mdns: false, localhost_only: true };
     let endpoint = NodeEndpoint::start(node.clone(), cfg).await.unwrap();
     let addr = endpoint.addr();
     let me = RecoveryWords::generate();
@@ -159,7 +160,7 @@ async fn holding_mail_for_a_friend() {
 
     let dir = tempfile::tempdir().unwrap();
     let node = Node::open(NodeConfig::new(dir.path())).await.unwrap();
-    let cfg = IrohConfig { relays: false, dht: false, mdns: false, localhost_only: true };
+    let cfg = IrohConfig { relays: false, own_relay: None, dht: false, mdns: false, localhost_only: true };
     let endpoint = NodeEndpoint::start(node.clone(), cfg).await.unwrap();
     let addr = endpoint.addr();
     let node_id = selfchat_node::iroh_api::id_string(&endpoint.id());

@@ -55,7 +55,7 @@ impl Gifs {
         let http = reqwest::Client::builder()
             .user_agent("selfchat-server")
             .timeout(std::time::Duration::from_secs(20))
-            .redirect(reqwest::redirect::Policy::limited(3))
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .unwrap_or_default();
         Self {
@@ -139,6 +139,9 @@ impl Gifs {
     }
 
     async fn fetch(&self, url: &str) -> Result<std::sync::Arc<Vec<u8>>> {
+        if !gif_host(url) {
+            return Err(NodeError::NotFound);
+        }
         if let Some((_, b)) = self.cache.lock().unwrap_or_else(|p| p.into_inner()).iter().find(|(u, _)| u == url) {
             return Ok(b.clone());
         }
@@ -158,6 +161,13 @@ impl Gifs {
         }
         Ok(bytes)
     }
+}
+
+/// Only the GIF service's own addresses, over HTTPS: a search result naming
+/// anywhere else isn't fetched.
+fn gif_host(url: &str) -> bool {
+    let Ok(u) = reqwest::Url::parse(url) else { return false };
+    u.scheme() == "https" && u.host_str().is_some_and(|h| h == "klipy.com" || h.ends_with(".klipy.com"))
 }
 
 fn gif_error(e: reqwest::Error) -> NodeError {

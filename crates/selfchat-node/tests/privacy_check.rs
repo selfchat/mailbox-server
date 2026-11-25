@@ -91,7 +91,7 @@ async fn start(dir: &Path) -> (Node, NodeEndpoint) {
     let mut cfg = NodeConfig::new(dir);
     cfg.storage_key = Some(StorageKey::generate());
     let node = Node::open(cfg).await.unwrap();
-    let iroh = IrohConfig { relays: false, dht: false, mdns: false, localhost_only: true };
+    let iroh = IrohConfig { relays: false, own_relay: None, dht: false, mdns: false, localhost_only: true };
     let ep = NodeEndpoint::start(node.clone(), iroh).await.unwrap();
     (node, ep)
 }

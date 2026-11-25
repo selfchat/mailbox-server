@@ -18,6 +18,9 @@ use sqlx::Row;
 use crate::{now_ms, record_acks, Node, NodeError, Result, DAY_MS};
 
 const META_SETTINGS: &str = "mailbox_settings";
+/// Devices that may collect one inbox, and the longest device id.
+const MAX_INBOX_DEVICES: i64 = 16;
+const MAX_DEVICE_ID: usize = 64;
 
 impl Node {
     pub(crate) fn inbox_slot(&self, inbox_id: &str) -> String {
@@ -302,7 +305,21 @@ impl Node {
         if self.inbox_rule(&slot).await?.is_none() {
             return Err(NodeError::NotHeld);
         }
+        if device.is_empty() || device.len() > MAX_DEVICE_ID {
+            return Err(NodeError::BadCert);
+        }
         let device = self.device_tag(device);
+        // A few devices per inbox: someone with the key can't add so many
+        // that mail is never collected by all of them and never deleted.
+        let known = sqlx::query("SELECT COUNT(*), SUM(device = ?2) FROM inbox_devices WHERE slot = ?1")
+            .bind(&slot)
+            .bind(&device)
+            .fetch_one(self.db())
+            .await?;
+        let (count, mine): (i64, Option<i64>) = (known.get(0), known.get(1));
+        if mine.unwrap_or(0) == 0 && count >= MAX_INBOX_DEVICES {
+            return Err(NodeError::Full);
+        }
         sqlx::query(
             "INSERT INTO inbox_devices (slot, device, last_seen) VALUES (?, ?, ?)
              ON CONFLICT(slot, device) DO UPDATE SET last_seen = excluded.last_seen",

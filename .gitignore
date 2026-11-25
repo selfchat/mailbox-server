@@ -4,3 +4,9 @@ node_modules/
 selfchat-data/
 *.log
 .DS_Store
+
+# Secrets: never commit these.
+.env
+.env.*
+*.pem
+*.key

@@ -21,7 +21,7 @@ async fn start(owner: &DeviceCert) -> Running {
     cfg.storage_key = Some(StorageKey::generate());
     let node = Node::open(cfg).await.unwrap();
     node.pair(&node.new_pairing_code().await.unwrap(), owner).await.unwrap();
-    let ep = NodeEndpoint::start(node.clone(), IrohConfig { relays: false, dht: false, mdns: false, localhost_only: true }).await.unwrap();
+    let ep = NodeEndpoint::start(node.clone(), IrohConfig { relays: false, own_relay: None, dht: false, mdns: false, localhost_only: true }).await.unwrap();
     let id = id_string(&ep.id());
     Running { _dir: dir, node, ep, id }
 }

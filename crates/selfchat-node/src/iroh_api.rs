@@ -30,6 +30,9 @@ pub const META_NODE_ID: &str = "node_id";
 #[derive(Debug, Clone)]
 pub struct IrohConfig {
     pub relays: bool,
+    /// The relay this server runs itself (see `selfchat-server --relay-hostname`):
+    /// used first, with iroh's public relays as the fallback.
+    pub own_relay: Option<iroh::RelayUrl>,
     pub dht: bool,
     pub mdns: bool,
     /// Listen only on localhost (tests).
@@ -38,7 +41,7 @@ pub struct IrohConfig {
 
 impl Default for IrohConfig {
     fn default() -> Self {
-        Self { relays: true, dht: true, mdns: true, localhost_only: false }
+        Self { relays: true, own_relay: None, dht: true, mdns: true, localhost_only: false }
     }
 }
 
@@ -63,7 +66,22 @@ impl NodeEndpoint {
         let mut builder = Endpoint::builder(presets::Minimal)
             .secret_key(secret)
             .alpns(vec![node::ALPN.to_vec()])
-            .relay_mode(if cfg.relays { iroh::endpoint::default_relay_mode() } else { RelayMode::Disabled });
+            .relay_mode(match (&cfg.own_relay, cfg.relays) {
+                (Some(own), _) => {
+                    let map = iroh::RelayMap::empty();
+                    map.insert(own.clone(), std::sync::Arc::new(own.clone().into()));
+                    if cfg.relays {
+                        if let RelayMode::Custom(defaults) = iroh::endpoint::default_relay_mode() {
+                            for url in defaults.urls::<Vec<iroh::RelayUrl>>() {
+                                map.insert(url.clone(), std::sync::Arc::new(url.into()));
+                            }
+                        }
+                    }
+                    RelayMode::Custom(map)
+                }
+                (None, true) => iroh::endpoint::default_relay_mode(),
+                (None, false) => RelayMode::Disabled,
+            });
         if cfg.localhost_only {
             builder = builder.clear_ip_transports().bind_addr("127.0.0.1:0").map_err(|e| io(&e))?;
         }
@@ -364,7 +382,7 @@ pub async fn handle(node: &Node, remote: &str, req: NodeRequest) -> NodeResponse
             }
             NodeRequest::GetBlob { id, offset } => {
                 let (data, total) = node.read_blob(&id, offset, node::PART_BYTES).await?;
-                if offset + data.len() as u64 >= total {
+                if node.blob_part_served(&id, remote, offset, offset + data.len() as u64, total) {
                     node.blob_read_done(&id, remote).await?;
                 }
                 NodeResponse::Part { data: selfchat_proto::dm::encode_bytes(&data), total, updated_at: None }

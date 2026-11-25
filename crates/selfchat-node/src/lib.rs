@@ -207,6 +207,10 @@ struct Inner {
     gifs: Option<gifs::Gifs>,
     /// The owner lets friends search GIFs through this node.
     share_gifs: std::sync::atomic::AtomicBool,
+    /// The relay this server runs itself, if any.
+    own_relay: std::sync::Mutex<Option<String>>,
+    /// How far each reader has read each file in parts, from the start.
+    reads: std::sync::Mutex<std::collections::HashMap<(String, String), u64>>,
 }
 
 fn valid_hash(hash: &str) -> bool {
@@ -243,6 +247,8 @@ impl Node {
                 #[cfg(feature = "gifs")]
                 gifs,
                 share_gifs: Default::default(),
+                reads: Default::default(),
+                own_relay: Default::default(),
             }),
         };
         let share = node.meta(META_SHARE_GIFS).await?.is_some();
@@ -272,7 +278,22 @@ impl Node {
                 f.push("gifsForFriends".into());
             }
         }
+        // Its owners' apps add this server's relay to theirs: "relay", and
+        // "relay=<url>" saying where (older apps ignore both).
+        if let Some(url) = self.own_relay() {
+            f.push("relay".into());
+            f.push(format!("relay={url}"));
+        }
         f
+    }
+
+    /// The relay this server runs itself, if any.
+    pub fn own_relay(&self) -> Option<String> {
+        self.inner.own_relay.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    pub fn set_own_relay(&self, url: Option<String>) {
+        *self.inner.own_relay.lock().unwrap_or_else(|p| p.into_inner()) = url;
     }
 
     /// The node is set up with a GIF service.
@@ -581,10 +602,16 @@ impl Node {
         .await?;
         let mut out = Vec::new();
         for r in rows {
-            sqlx::query("DELETE FROM key_packages WHERE seq = ?")
-                .bind(r.get::<i64, _>(0))
-                .execute(&mut *tx)
-                .await?;
+            // Each device's last one is handed out but kept, so someone who
+            // claims them all can't stop new chats with that device until
+            // it restocks.
+            sqlx::query(
+                "DELETE FROM key_packages WHERE seq = ?1
+                   AND (SELECT COUNT(*) FROM key_packages k WHERE k.device = key_packages.device) > 1",
+            )
+            .bind(r.get::<i64, _>(0))
+            .execute(&mut *tx)
+            .await?;
             out.push(self.vault().open_string(&r.get::<Vec<u8>, _>(1))?);
         }
         tx.commit().await?;
@@ -636,7 +663,9 @@ impl Node {
             Ok(_) => Err(NodeError::Io(std::io::Error::other("node.key is damaged"))),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 let key: [u8; 32] = rand::random();
-                tokio::fs::write(&path, key).await?;
+                // Readable only by the server's own user.
+                let p = path.clone();
+                tokio::task::spawn_blocking(move || vault::write_private(&p, &key)).await.map_err(std::io::Error::other)??;
                 Ok(key)
             }
             Err(e) => Err(e.into()),
@@ -829,7 +858,7 @@ impl Node {
         if total > self.inner.cfg.max_blob_bytes {
             return Err(NodeError::TooLarge);
         }
-        let Some(part) = self.upload_part(&format!("blob-{hash}"), offset, data, total).await? else {
+        let Some(part) = self.upload_part(&format!("blob-{}-{hash}", self.owner_tag(owner)), offset, data, total).await? else {
             return Ok(false);
         };
         let result = async {
@@ -864,6 +893,29 @@ impl Node {
             Some(s) => s.limits.file_keep.as_ms().map(|ms| now + ms),
             None => Some(now + self.inner.cfg.mail_ttl_ms),
         })
+    }
+
+    /// `reader` was served bytes `start..end` of a file `total` long, in
+    /// parts. True once it has had all of it in order from the start, so
+    /// asking only for the last byte doesn't count as a download.
+    pub fn blob_part_served(&self, hash: &str, reader: &str, start: u64, end: u64, total: u64) -> bool {
+        let mut reads = self.inner.reads.lock().unwrap_or_else(|p| p.into_inner());
+        let key = (hash.to_owned(), reader.to_owned());
+        let had = if start == 0 { 0 } else { reads.get(&key).copied().unwrap_or(0) };
+        if start > had {
+            return false;
+        }
+        let now = had.max(end);
+        if now >= total {
+            reads.remove(&key);
+            return true;
+        }
+        // A handful of downloads at a time per server: forget the oldest.
+        if reads.len() > 10_000 {
+            reads.clear();
+        }
+        reads.insert(key, now);
+        false
     }
 
     /// `reader` (a device id, or an address over HTTP) has downloaded all
