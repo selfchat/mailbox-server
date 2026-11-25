@@ -209,7 +209,7 @@ The page names, in sidebar order. Code ids in brackets; links use
 - You: **Profile** (`profile`), **Recovery words** (`recovery`), **Your devices** (`devices`)
 - Privacy and safety: **Privacy** (`privacy`, with sub-pages, #94), **Blocked and ignored** (`blocked`; "Blocked people" until #94)
 - Messages: **Sounds** (`sounds`), **Files** (`media`)
-- Mailbox and backups: **Mailbox** (`node`, one sub-page per mailbox), **Backups** (`backups`), **Connection check** (`connection`)
+- Mailbox and backups: **Mailbox** (`node`, one sub-page per mailbox, and **Hold messages for friends** at `node/friends`), **Backups** (`backups`), **Connection check** (`connection`)
 - This device: **Running in the background** (`background`), **Storage** (`storage`), **Appearance** (`appearance`), **About and updates** (`about`)
 
 ## Old names kept for compatibility
