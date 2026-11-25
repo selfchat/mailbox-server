@@ -188,6 +188,8 @@ hold your messages if they offer and you accept.
 | **backup** (noun), **back up** (verb) | A copy of your chats and friends, locked with your recovery words. | `backup` | backup (as a verb), export (on screen), snapshot |
 | **backup file** | A backup you save yourself ("Save a backup file"). | `export_backup` | export, archive |
 | **mailbox backup** | The backup your mailbox server keeps each day. | `backup` on the server | cloud backup, server backup |
+| **backup storage** | A place your backups go: your mailbox servers, and storage you add ("Add backup storage"), such as S3-compatible storage. Its **keys** stay on the device they're typed on. | `BackupStorage`, `backup_storage` | backup destination, backup target, remote, cloud backup, cloud storage, backup location, credentials (on screen) |
+| **When to back up** | Each storage's choice: every hour, every 6 hours, every day, every week, **Keep in sync** (soon after something changes) or **Only when I ask**. | `BackupSchedule` | frequency, live backup, continuous backup, manual backup |
 
 ## Words for actions
 
