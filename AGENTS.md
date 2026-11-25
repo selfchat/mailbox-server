@@ -33,6 +33,14 @@ the two differ, this file wins for agents.
   find one, including issues a merged pull request didn't close on its
   own. If anything is still missing, don't close it: tick what's done and
   comment with what's left.
+- **Link issues, don't block them.** Never mark an issue "blocked by"
+  another (GitHub's issue dependencies): it makes the issue look like
+  nothing can start, so it never gets picked up. When an app issue needs
+  server work (or the other way round), add a checklist line to it that
+  links the other issue, under `## Needs from the server` (or `## Needs
+  from the app`): `- [ ] selfchat/server#12`. Then comment on the other
+  issue with a link back ("The app side of this is selfchat/client#19").
+  The issue closes once its own work and every linked issue are done.
 - **Don't merge pull requests.** A person merges them by hand (in selfchat/client,
   merging also publishes a release). Push your commits, make sure CI passes,
   fix failures on the branch, and say the pull request is ready.
@@ -130,6 +138,12 @@ not for someone reading the code.
   checklist people can tick), and `## Not included` when it helps.
 
 ## Checks before you push
+
+**Work in batches.** Implement several issues, then run the full checks
+below once, push once, and fix what fails. Don't push or wait for CI
+after each issue: every push restarts all the checks, and our runner
+does one job at a time. While coding, running just the test for the
+change you made is fine.
 
 - selfchat/client: `cargo test --workspace`, `cargo clippy --workspace
   --all-targets`, `pnpm typecheck`. After changing Tauri commands or shared
