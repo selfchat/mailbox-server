@@ -8,10 +8,13 @@ RUN cargo build --release -p selfchat-server --locked
 
 FROM debian:bookworm-slim
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates \
+ && apt-get install -y --no-install-recommends ca-certificates libcap2-bin \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --system --home /var/lib/selfchat --create-home selfchat  && install -d -m 0700 -o selfchat -g selfchat /etc/selfchat /var/lib/selfchat-backups
 COPY --from=build /src/target/release/selfchat-server /usr/local/bin/selfchat-server
+# The built-in relay listens on ports 80 and 443, which a user other than
+# root may only open with this capability.
+RUN setcap cap_net_bind_service=+ep /usr/local/bin/selfchat-server
 # From Phase 5 (Spaces) the image also carries the web client bundle released by the
 # client repo, at a pinned version, under /usr/share/selfchat/web.
 USER selfchat

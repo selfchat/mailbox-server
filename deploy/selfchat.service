@@ -13,6 +13,10 @@ EnvironmentFile=-/etc/selfchat/setup.env
 # Your own settings, such as SELFCHAT_KLIPY_KEY for GIF search.
 EnvironmentFile=-/etc/selfchat/selfchat.env
 ExecStart=/usr/local/bin/selfchat-server run
+# Lets the built-in relay (SELFCHAT_RELAY_HOSTNAME) listen on ports 80 and
+# 443 without running as root. Nothing else is allowed.
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 Restart=on-failure
 RestartSec=5
 
