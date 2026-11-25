@@ -143,6 +143,11 @@ struct RunArgs {
     #[arg(long, env = "SELFCHAT_KLIPY_KEY", hide_env_values = true)]
     klipy_key: Option<String>,
 
+    /// A GIPHY API key, for GIF search from GIPHY instead. A KLIPY key is
+    /// used first when both are set.
+    #[arg(long, env = "SELFCHAT_GIPHY_KEY", hide_env_values = true)]
+    giphy_key: Option<String>,
+
     /// Also run a relay, under this hostname (it must point at this
     /// server): your apps, and friends reaching you, connect through it
     /// when they can't connect directly, instead of iroh's public relays.
@@ -373,6 +378,7 @@ async fn main() -> Result<()> {
         no_iroh: false,
         setup: None,
         klipy_key: std::env::var("SELFCHAT_KLIPY_KEY").ok(),
+        giphy_key: std::env::var("SELFCHAT_GIPHY_KEY").ok(),
         relay_hostname: std::env::var("SELFCHAT_RELAY_HOSTNAME").ok(),
         relay_contact: std::env::var("SELFCHAT_RELAY_CONTACT").ok(),
         relay_http_port: std::env::var("SELFCHAT_RELAY_HTTP_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(80),
@@ -429,7 +435,8 @@ async fn open_node(cli: &Cli, run: Option<&RunArgs>) -> Result<Node> {
     cfg.storage_key = Some(storage_key(cli)?);
     if let Some(run) = run {
         cfg.max_blob_bytes = run.max_file_mb * 1024 * 1024;
-        cfg.gifs = run.klipy_key.clone().filter(|k| !k.trim().is_empty()).map(|k| GifService { klipy_key: k.trim().to_owned() });
+        let key = |k: &Option<String>| k.as_deref().map(str::trim).filter(|k| !k.is_empty()).map(str::to_owned);
+        cfg.gifs = key(&run.klipy_key).map(GifService::klipy).or_else(|| key(&run.giphy_key).map(GifService::giphy));
     }
     Node::open(cfg)
         .await

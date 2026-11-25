@@ -18,7 +18,7 @@ pub mod files;
 #[cfg(feature = "gifs")]
 pub mod gifs;
 #[cfg(feature = "gifs")]
-pub use gifs::GifService;
+pub use gifs::{GifProvider, GifService};
 mod legacy;
 pub mod limits;
 pub mod setup;
@@ -268,12 +268,17 @@ impl Node {
         &self.inner.cfg
     }
 
-    /// What this mailbox can do: [`FEATURES`], plus `"gifs"` when it's set up
-    /// with a GIF service.
+    /// What this mailbox can do: [`FEATURES`], plus `"gifs"` and
+    /// `"gifs=klipy"` or `"gifs=giphy"` when it's set up with a GIF service.
     pub fn features(&self) -> Vec<String> {
         let mut f: Vec<String> = FEATURES.iter().map(|f| f.to_string()).collect();
         if self.has_gifs() {
             f.push("gifs".into());
+            // Which service, for the "Powered by" line (older apps ignore it).
+            #[cfg(feature = "gifs")]
+            if let Some(g) = self.inner.gifs.as_ref() {
+                f.push(format!("gifs={}", g.provider().name().to_lowercase()));
+            }
             if self.shares_gifs() {
                 f.push("gifsForFriends".into());
             }

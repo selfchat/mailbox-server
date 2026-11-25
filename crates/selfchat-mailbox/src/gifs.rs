@@ -1,6 +1,7 @@
 //! GIF search for the owner's devices, through the mailbox.
 //!
-//! The mailbox asks the GIF service (KLIPY) and fetches the GIFs itself, so the
+//! The mailbox asks the GIF service (KLIPY or GIPHY, with its owner's key)
+//! and fetches the GIFs itself, so the
 //! service sees the mailbox's address and one id for the whole mailbox, never the
 //! person searching, their device or who they chat with. Only the owner's
 //! devices may search. Results are remembered for a while so a device can
@@ -14,11 +15,45 @@ use selfchat_proto::node::Gif;
 
 use crate::{NodeError, Result};
 
-/// The GIF service a mailbox is set up with.
-#[derive(Debug, Clone)]
+/// Which GIF service a key is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GifProvider {
+    Klipy,
+    Giphy,
+}
+
+impl GifProvider {
+    /// Its name, as people see it ("Powered by …").
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Klipy => "KLIPY",
+            Self::Giphy => "GIPHY",
+        }
+    }
+}
+
+/// The GIF service a mailbox is set up with, and its key.
+#[derive(Clone)]
 pub struct GifService {
-    /// The KLIPY app key.
-    pub klipy_key: String,
+    pub provider: GifProvider,
+    pub key: String,
+}
+
+impl GifService {
+    pub fn klipy(key: impl Into<String>) -> Self {
+        Self { provider: GifProvider::Klipy, key: key.into() }
+    }
+
+    pub fn giphy(key: impl Into<String>) -> Self {
+        Self { provider: GifProvider::Giphy, key: key.into() }
+    }
+}
+
+// The key stays out of logs.
+impl std::fmt::Debug for GifService {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GifService").field("provider", &self.provider).finish_non_exhaustive()
+    }
 }
 
 /// GIFs per search page.
@@ -38,7 +73,7 @@ struct Found {
     full: String,
 }
 
-/// A KLIPY client: searches and fetches GIFs, remembering what it found.
+/// A GIF service client: searches and fetches GIFs, remembering what it found.
 /// A mailbox uses one for its owner and friends; an app can use one to
 /// search directly, when its user chooses that.
 pub struct Gifs {
@@ -67,22 +102,45 @@ impl Gifs {
         }
     }
 
+    /// Which service this searches.
+    pub fn provider(&self) -> GifProvider {
+        self.service.provider
+    }
+
     /// GIFs for `query` (trending when empty), and the next page if any.
     pub async fn search(&self, query: &str, page: u32) -> Result<(Vec<Gif>, Option<u32>)> {
         let query: String = query.trim().chars().take(MAX_QUERY).collect();
         let page = page.max(1);
-        let base = format!("https://api.klipy.com/api/v1/{}/gifs", self.service.klipy_key);
-        let mut req = if query.is_empty() {
-            self.http.get(format!("{base}/trending"))
-        } else {
-            self.http.get(format!("{base}/search")).query(&[("q", query.as_str())])
+        let req = match self.service.provider {
+            GifProvider::Klipy => {
+                let base = format!("https://api.klipy.com/api/v1/{}/gifs", self.service.key);
+                let req = if query.is_empty() {
+                    self.http.get(format!("{base}/trending"))
+                } else {
+                    self.http.get(format!("{base}/search")).query(&[("q", query.as_str())])
+                };
+                req.query(&[
+                    ("page", page.to_string()),
+                    ("per_page", PER_PAGE.to_string()),
+                    ("customer_id", self.customer.clone()),
+                    ("content_filter", "medium".into()),
+                ])
+            }
+            GifProvider::Giphy => {
+                let req = if query.is_empty() {
+                    self.http.get("https://api.giphy.com/v1/gifs/trending")
+                } else {
+                    self.http.get("https://api.giphy.com/v1/gifs/search").query(&[("q", query.as_str())])
+                };
+                req.query(&[
+                    ("api_key", self.service.key.clone()),
+                    ("limit", PER_PAGE.to_string()),
+                    ("offset", ((page - 1) * PER_PAGE).to_string()),
+                    ("rating", "pg-13".into()),
+                    ("random_id", self.customer.clone()),
+                ])
+            }
         };
-        req = req.query(&[
-            ("page", page.to_string()),
-            ("per_page", PER_PAGE.to_string()),
-            ("customer_id", self.customer.clone()),
-            ("content_filter", "medium".into()),
-        ]);
         let body: serde_json::Value = req
             .send()
             .await
@@ -91,7 +149,10 @@ impl Gifs {
             .json()
             .await
             .map_err(gif_error)?;
-        let (gifs, found, more) = parse_klipy(&body);
+        let (gifs, found, more) = match self.service.provider {
+            GifProvider::Klipy => parse_klipy(&body),
+            GifProvider::Giphy => parse_giphy(&body),
+        };
         {
             let mut f = self.found.lock().unwrap_or_else(|p| p.into_inner());
             for (id, item) in found {
@@ -167,7 +228,8 @@ impl Gifs {
 /// anywhere else isn't fetched.
 fn gif_host(url: &str) -> bool {
     let Ok(u) = reqwest::Url::parse(url) else { return false };
-    u.scheme() == "https" && u.host_str().is_some_and(|h| h == "klipy.com" || h.ends_with(".klipy.com"))
+    u.scheme() == "https"
+        && u.host_str().is_some_and(|h| ["klipy.com", "giphy.com"].iter().any(|d| h == *d || h.ends_with(&format!(".{d}"))))
 }
 
 fn gif_error(e: reqwest::Error) -> NodeError {
@@ -209,9 +271,80 @@ fn parse_klipy(body: &serde_json::Value) -> (Vec<Gif>, Vec<(String, Found)>, boo
     (gifs, found, more)
 }
 
+/// Results from a GIPHY search or trending answer, like [`parse_klipy`].
+fn parse_giphy(body: &serde_json::Value) -> (Vec<Gif>, Vec<(String, Found)>, bool) {
+    let items = body["data"].as_array().cloned().unwrap_or_default();
+    let mut gifs = Vec::new();
+    let mut found = Vec::new();
+    // GIPHY writes sizes as text ("200").
+    let num = |v: &serde_json::Value| v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse().ok())).unwrap_or(0);
+    for item in &items {
+        let Some(id) = item["id"].as_str().filter(|s| !s.is_empty() && s.len() <= 64) else { continue };
+        let images = &item["images"];
+        let gif = |size: &str| {
+            let g = &images[size];
+            g["url"].as_str().map(|u| (u.to_owned(), num(&g["width"]), num(&g["height"])))
+        };
+        // Sending uses a medium one (under 2 MB); the picker a small one.
+        let Some((full, width, height)) = gif("downsized_medium").or_else(|| gif("downsized")).or_else(|| gif("fixed_width")) else {
+            continue;
+        };
+        let preview = gif("fixed_width_downsampled").or_else(|| gif("fixed_width_small")).map_or_else(|| full.clone(), |p| p.0);
+        if !gif_host(&full) || !gif_host(&preview) {
+            continue;
+        }
+        let title = item["title"].as_str().filter(|t| !t.trim().is_empty()).unwrap_or("GIF").chars().take(100).collect();
+        let id = format!("giphy-{id}");
+        gifs.push(Gif { id: id.clone(), title, width: width as u32, height: height as u32 });
+        found.push((id, Found { preview, full }));
+    }
+    let p = &body["pagination"];
+    let more = num(&p["offset"]) + num(&p["count"]) < num(&p["total_count"]);
+    (gifs, found, more)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_giphy_results() {
+        let body = serde_json::json!({
+            "data": [
+                {
+                    "id": "abc123", "title": "Dog nods",
+                    "images": {
+                        "downsized_medium": { "url": "https://media2.giphy.com/media/abc123/giphy.gif", "width": "480", "height": "270" },
+                        "fixed_width_downsampled": { "url": "https://media2.giphy.com/media/abc123/200w_d.gif", "width": "200", "height": "113" }
+                    }
+                },
+                { "id": "elsewhere", "images": { "downsized": { "url": "https://evil.example/x.gif", "width": "1", "height": "1" } } },
+                { "id": "", "images": {} }
+            ],
+            "pagination": { "total_count": 100, "count": 24, "offset": 0 }
+        });
+        let (gifs, found, more) = parse_giphy(&body);
+        assert!(more);
+        assert_eq!(gifs, vec![Gif { id: "giphy-abc123".into(), title: "Dog nods".into(), width: 480, height: 270 }]);
+        assert_eq!(found[0].1.preview, "https://media2.giphy.com/media/abc123/200w_d.gif");
+        let last = serde_json::json!({ "data": [], "pagination": { "total_count": 24, "count": 24, "offset": 0 } });
+        assert!(!parse_giphy(&last).2, "no more after the last page");
+    }
+
+    #[test]
+    fn only_the_services_own_addresses_are_fetched() {
+        assert!(gif_host("https://media0.giphy.com/media/x/giphy.gif"));
+        assert!(gif_host("https://static.klipy.com/a.gif"));
+        assert!(!gif_host("http://media0.giphy.com/x.gif"));
+        assert!(!gif_host("https://giphy.com.evil.example/x.gif"));
+        assert!(!gif_host("https://notgiphy.com/x.gif"));
+    }
+
+    #[test]
+    fn keys_stay_out_of_logs() {
+        let s = format!("{:?}", GifService::giphy("secret-key"));
+        assert!(!s.contains("secret-key"), "{s}");
+    }
 
     #[test]
     fn reads_klipy_results() {
