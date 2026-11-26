@@ -49,6 +49,14 @@
 //! 7. Each device tells the others when its microphone or sound is off,
 //!    and that it's hanging up, with a [`StatusPacket`] datagram (also in
 //!    direct calls).
+//!
+//! ## Why a call is relayed, from 0.25
+//!
+//! Each device also sends a [`NetworkPacket`] now and then: what it knows
+//! about its own network (whether UDP gets out, whether its router is a
+//! strict NAT, whether it's on Tailscale). Together with its own, a device
+//! can say why a connection goes through a relay: one side's network, both
+//! routers, or neither. It says nothing about where the device is.
 
 use serde::{Deserialize, Serialize};
 
@@ -202,6 +210,66 @@ impl StatusPacket {
     }
 }
 
+/// The kind byte that starts a [`NetworkPacket`].
+const NETWORK: u8 = 3;
+const NET_UDP_KNOWN: u8 = 1;
+const NET_UDP: u8 = 2;
+const NET_NAT_KNOWN: u8 = 4;
+const NET_STRICT_NAT: u8 = 8;
+const NET_TAILSCALE: u8 = 16;
+
+/// From 0.25: one datagram telling the other side about your network, so
+/// both can tell why the call is relayed: a kind byte (3), then one byte of
+/// flags. Sent now and then, since datagrams can be lost and networks
+/// change. Apps before 0.25 ignore it (an unknown kind).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct NetworkPacket {
+    /// UDP gets out of your network, which direct connections need. `None`
+    /// until your device has checked.
+    pub udp: Option<bool>,
+    /// Your router gives each connection a different outside address (a
+    /// strict or carrier-grade NAT), which hole punching can't get through
+    /// when the other side has one too. `None` until known.
+    pub strict_nat: Option<bool>,
+    /// You're on Tailscale, which connects its devices directly.
+    pub tailscale: bool,
+}
+
+impl NetworkPacket {
+    pub fn encode(&self) -> [u8; 2] {
+        let mut flags = 0;
+        if let Some(udp) = self.udp {
+            flags |= NET_UDP_KNOWN;
+            if udp {
+                flags |= NET_UDP;
+            }
+        }
+        if let Some(strict) = self.strict_nat {
+            flags |= NET_NAT_KNOWN;
+            if strict {
+                flags |= NET_STRICT_NAT;
+            }
+        }
+        if self.tailscale {
+            flags |= NET_TAILSCALE;
+        }
+        [NETWORK, flags]
+    }
+
+    /// `None` for a datagram of another kind or the wrong length. Flags this
+    /// version doesn't know are ignored.
+    pub fn decode(datagram: &[u8]) -> Option<Self> {
+        match datagram {
+            [NETWORK, flags] => Some(Self {
+                udp: (flags & NET_UDP_KNOWN != 0).then_some(flags & NET_UDP != 0),
+                strict_nat: (flags & NET_NAT_KNOWN != 0).then_some(flags & NET_STRICT_NAT != 0),
+                tailscale: flags & NET_TAILSCALE != 0,
+            }),
+            _ => None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -244,6 +312,24 @@ mod tests {
         assert_eq!(AudioPacket::decode(&p.encode()), None);
         // Flags from a later version are ignored.
         assert_eq!(StatusPacket::decode(&[2, 0x80]), Some(StatusPacket::default()));
+    }
+
+    #[test]
+    fn network_packets_round_trip() {
+        let p = NetworkPacket { udp: Some(true), strict_nat: Some(true), tailscale: false };
+        assert_eq!(p.encode(), [3, 1 | 2 | 4 | 8]);
+        assert_eq!(NetworkPacket::decode(&p.encode()), Some(p));
+        // Not checked yet is told apart from no.
+        let unknown = NetworkPacket::default();
+        assert_eq!(unknown.encode(), [3, 0]);
+        assert_eq!(NetworkPacket::decode(&[3, 1]).unwrap().udp, Some(false));
+        assert_eq!(NetworkPacket::decode(&[3, 0]).unwrap().udp, None);
+        // It isn't a status or audio, and they aren't it.
+        assert_eq!(StatusPacket::decode(&p.encode()), None);
+        assert_eq!(AudioPacket::decode(&p.encode()), None);
+        assert_eq!(NetworkPacket::decode(&[2, 1]), None);
+        // Flags from a later version are ignored.
+        assert_eq!(NetworkPacket::decode(&[3, 0x80]), Some(NetworkPacket::default()));
     }
 
     #[test]
