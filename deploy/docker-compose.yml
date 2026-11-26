@@ -13,8 +13,15 @@ services:
     # a relay first. The server only connects out, so nothing is opened.
     network_mode: host
     environment:
-      # GIF search: put SELFCHAT_KLIPY_KEY=... in a .env file next to this one.
+      # GIF search: put SELFCHAT_KLIPY_KEY=... (or SELFCHAT_GIPHY_KEY=...) in a
+      # .env file next to this one.
       SELFCHAT_KLIPY_KEY: ${SELFCHAT_KLIPY_KEY:-}
+      SELFCHAT_GIPHY_KEY: ${SELFCHAT_GIPHY_KEY:-}
+      # Your own relay, on a server on the internet: put
+      # SELFCHAT_RELAY_HOSTNAME=relay.example.org in the .env file, with ports
+      # 80 and 443 open and that name pointing at this machine.
+      SELFCHAT_RELAY_HOSTNAME: ${SELFCHAT_RELAY_HOSTNAME:-}
+      SELFCHAT_RELAY_CONTACT: ${SELFCHAT_RELAY_CONTACT:-}
     volumes:
       - selfchat-data:/var/lib/selfchat
       - selfchat-key:/etc/selfchat # storage and backup keys: back these up

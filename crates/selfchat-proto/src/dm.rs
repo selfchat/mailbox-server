@@ -201,6 +201,10 @@ pub struct Grant {
     pub remove_people: bool,
     /// Change the group's name.
     pub edit_group: bool,
+    /// From 0.24: delete the group for everyone ([`AppMessage::GroupDeleted`]).
+    /// Left out when off, so grants read the same in older apps.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub delete_group: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -371,6 +375,16 @@ pub enum AppMessage {
         at: i64,
         people: Vec<String>,
     },
+    /// From 0.24: the group is deleted, for everyone. Sent in the group by
+    /// its owner, or someone they allowed to ([`Grant::delete_group`]); each
+    /// member's devices check that and then remove the group and everything
+    /// in it. Older apps read it as [`Self::Unknown`] and keep the group.
+    GroupDeleted { at: i64 },
+    /// From 0.24: the sender left the group. Their devices have already
+    /// dropped it; the others take them off the member list, and a device
+    /// allowed to remove people removes theirs from the group's encryption
+    /// too. Older apps read it as [`Self::Unknown`].
+    Left { at: i64 },
     /// A kind of message from a newer app. Ignored, so new kinds never
     /// break older apps.
     #[serde(other)]
@@ -799,7 +813,9 @@ mod delete_tests {
         let reply = AppMessage::MailboxReply(MailboxReply { id: "o1".into(), accept: true, inbox: Some("x".into()) });
         let stop = AppMessage::MailboxStop { mailbox: "node".into() };
         let call = AppMessage::GroupCall { call: "c1".into(), started_at: 1, at: 2, people: vec!["alice".into()] };
-        for m in [AppMessage::Delete { id: "m1".into() }, offer, reply, stop, call] {
+        let deleted = AppMessage::GroupDeleted { at: 3 };
+        let left = AppMessage::Left { at: 4 };
+        for m in [AppMessage::Delete { id: "m1".into() }, offer, reply, stop, call, deleted, left] {
             let json = serde_json::to_string(&m).unwrap();
             assert_eq!(serde_json::from_str::<OldAppMessage>(&json).unwrap(), OldAppMessage::Unknown, "{json}");
             assert_eq!(serde_json::from_str::<AppMessage>(&json).unwrap(), m);
@@ -829,6 +845,18 @@ mod delete_tests {
 #[cfg(test)]
 mod group_tests {
     use super::*;
+
+    #[test]
+    fn delete_permission_is_left_out_when_off() {
+        let off = Grant { identity: "bob".into(), add_people: true, ..Default::default() };
+        let json = serde_json::to_string(&off).unwrap();
+        assert!(!json.contains("deleteGroup"), "{json}");
+        let on = Grant { delete_group: true, ..off };
+        let json = serde_json::to_string(&on).unwrap();
+        assert!(json.contains(r#""deleteGroup":true"#), "{json}");
+        assert_eq!(serde_json::from_str::<Grant>(&json).unwrap(), on);
+        assert!(!serde_json::from_str::<Grant>(r#"{"identity":"bob"}"#).unwrap().delete_group);
+    }
 
     #[test]
     fn chat_info_without_owner_stays_compatible() {
