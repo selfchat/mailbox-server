@@ -1,14 +1,13 @@
 # Working on selfchat
 
-These rules apply to every selfchat repository: **selfchat/client** (the app),
-**selfchat/server**, **selfchat/client-releases** and
-**selfchat/server-releases**.
+These rules apply to every selfchat repository: **selfchat/client** (the app), **selfchat/proto** (the protocol), **selfchat/server** (the mailbox server and the push relay), **selfchat/community** (the community server) and **selfchat/gif-relay** (the GIF relay), and
+**selfchat/client-releases** and **selfchat/server-releases**, which build
+the public downloads.
 
 ## Picking up work
 
 The roadmap is GitHub milestones called phases (Phase 3: Everyday messaging,
-Phase 4: Calls, and so on), with the same names in selfchat/client and
-selfchat/server. Each issue sits in the phase that needs it.
+Phase 4: Calls, and so on), with the same names in every repository. Each issue sits in the phase that needs it.
 
 - **Assign yourself before you start.** That's how others know it's taken.
   If someone is already assigned, ask them first.
@@ -65,21 +64,29 @@ selfchat/server. Each issue sits in the phase that needs it.
   out. Close issues with `Closes #12`, one per line.
 - Merge only when CI passes. If a check fails, fix it on the branch;
   don't merge around it.
-- Work that needs the other repository: protocol changes land in
-  selfchat/server first (see below). Link the pull requests to each other.
+- Work that needs another repository: protocol changes land in
+  selfchat/proto first (see below). Link the pull requests to each other.
 
 ## Protocol changes
 
-`selfchat-proto` lives in selfchat/server and the app pins it by tag.
+`selfchat-proto` lives in selfchat/proto. selfchat/server,
+selfchat/community, selfchat/gif-relay and the app pin it by tag. The app
+also pins `selfchat-mailbox` from selfchat/server, which must be built on
+the same protocol tag, or the app gets two copies of it that don't fit
+together.
 
-1. Change `selfchat-proto` in a selfchat/server pull request and bump the
-   workspace version (`0.4.0` → `0.5.0` for a breaking change).
-2. Merge it, then tag `main`: `git tag -a v0.5.0 -m "selfchat-proto v0.5.0"`.
-3. In selfchat/client, point `selfchat-proto` at the new tag in a pull request.
+1. Change `selfchat-proto` in a selfchat/proto pull request and bump the
+   workspace version (`0.26.0` → `0.27.0` for a breaking change).
+2. Merge it, then tag `main`: `git tag -a v0.27.0 -m "selfchat-proto v0.27.0"`.
+   The tag publishes `@selfchat/server-api`, the API types for the web
+   client.
+3. In each repository that uses it, point `selfchat-proto` at the new tag
+   in a pull request. In selfchat/server, tag a release after merging, so
+   the app can pin a `selfchat-mailbox` on the same protocol.
+4. In selfchat/client, pin both tags in one pull request.
 
-While both sides change together, the app may use
-`{ path = "../selfchat-server/crates/selfchat-proto" }` locally, but never
-merge a path dependency.
+While both sides change together, use a path dependency locally, such as
+`{ path = "../proto/crates/selfchat-proto" }`, but never merge one.
 
 ## Releases
 
