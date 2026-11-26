@@ -41,6 +41,18 @@ selfchat/server. Each issue sits in the phase that needs it.
   for 30 days and no open pull request. To keep one, open a draft pull
   request for it.
 - Tags are permanent: never delete or move a pushed tag.
+- Pull requests are merged by squashing: one commit on `main` per pull
+  request, titled with the pull request's title. `main` stays linear.
+- Text is stored with Unix line endings (`.gitattributes`), whatever your
+  computer; Git converts on checkout.
+- Dependabot opens one grouped update a week per kind of dependency
+  (`.github/dependabot.yml`), a week after each release, like pnpm's
+  `minimumReleaseAge`.
+- `.github/CODEOWNERS` asks the maintainers to review. Rules that protect
+  `main` and release tags are in `.github/rulesets/`, to apply once the
+  repository is public (the free plan has none for private repositories).
+- Sign your commits if you can (`git config commit.gpgsign true` with an
+  SSH or GPG key added to GitHub), so GitHub shows them as Verified.
 
 ## Pull requests
 
