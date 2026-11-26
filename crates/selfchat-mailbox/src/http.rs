@@ -138,6 +138,7 @@ fn signed_headers(h: &HeaderMap) -> Option<SignedHeaders> {
         cert: get(auth::HEADER_CERT)?,
         time: get(auth::HEADER_TIME)?,
         sig: get(auth::HEADER_SIG)?,
+        server: get(auth::HEADER_SERVER),
     })
 }
 
@@ -147,9 +148,13 @@ fn path_and_query(uri: &Uri) -> &str {
 
 /// Verifies a signed request from a paired device.
 async fn authenticate(node: &Node, method: &Method, uri: &Uri, headers: &HeaderMap, body_digest: &str) -> ApiResult<DeviceCert> {
-    let cert = auth::verify(signed_headers(headers), method.as_str(), path_and_query(uri), body_digest, now_ms())?;
-    node.authorize(&cert).await?;
-    Ok(cert)
+    let server = node.node_id().await?;
+    let v = auth::verify_for(signed_headers(headers), &server, method.as_str(), path_and_query(uri), body_digest, now_ms())?;
+    if v.legacy {
+        tracing::info!(path = uri.path(), "a request signed the old way, for no server in particular; update the app or tool that sent it");
+    }
+    node.authorize(&v.cert).await?;
+    Ok(v.cert)
 }
 
 async fn well_known(State(node): State<Node>) -> ApiResult<Json<WellKnown>> {

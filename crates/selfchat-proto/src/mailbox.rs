@@ -89,7 +89,15 @@ pub struct MailboxLimits {
     /// is the default, since envelopes don't name their sender.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub only_from: Vec<String>,
+    /// From 0.25: how many of each owner's backups are kept, newest first,
+    /// from 1 to [`MAX_BACKUPS_KEPT`]. Unset: the mailbox's own setting (3
+    /// unless its operator changed it). Older mailboxes ignore it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backups_kept: Option<u32>,
 }
+
+/// The most backups [`MailboxLimits::backups_kept`] may ask for.
+pub const MAX_BACKUPS_KEPT: u32 = 30;
 
 /// One inbox a mailbox holds mail for: an entry in its allow-list.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

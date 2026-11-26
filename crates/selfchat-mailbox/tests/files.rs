@@ -112,3 +112,25 @@ async fn keeps_the_last_three_backups() {
     assert_eq!(node.read_backup_at(&cert.identity, oldest, 0, 100).await.unwrap().0, vec![1; 10]);
     assert_eq!(node.status_local().await.unwrap().backups, 3);
 }
+
+#[tokio::test]
+async fn keeps_as_many_backups_as_the_owner_chooses() {
+    let (_dir, node, cert) = setup().await;
+    let limits = MailboxLimits { backups_kept: Some(5), ..Default::default() };
+    node.apply_command(&OwnerCommand::SetLimits { limits }).await.unwrap();
+    for i in 0..7u8 {
+        node.put_backup(&cert.identity, &[i; 10]).await.unwrap();
+    }
+    assert_eq!(node.list_backups(&cert.identity).await.unwrap().len(), 5);
+
+    // Fewer takes effect straight away, keeping the newest.
+    let limits = MailboxLimits { backups_kept: Some(2), ..Default::default() };
+    node.apply_command(&OwnerCommand::SetLimits { limits }).await.unwrap();
+    assert_eq!(node.list_backups(&cert.identity).await.unwrap().len(), 2);
+    assert_eq!(node.read_backup(&cert.identity, 0, 100).await.unwrap().0, vec![6; 10]);
+
+    // Out of range is held to 1..=30; 0 still keeps one.
+    let limits = MailboxLimits { backups_kept: Some(0), ..Default::default() };
+    node.apply_command(&OwnerCommand::SetLimits { limits }).await.unwrap();
+    assert_eq!(node.list_backups(&cert.identity).await.unwrap().len(), 1);
+}

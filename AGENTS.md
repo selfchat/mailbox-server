@@ -132,6 +132,25 @@ not for someone reading the code.
 - **Description:** `## Why` (one or two sentences), `## Done when` (a
   checklist people can tick), and `## Not included` when it helps.
 
+## Database changes (selfchat/server)
+
+The mailbox server's database is changed only by the sqlx migration
+files in `migrations/sqlite/` (`NNNN_name.sql`), which every running
+mailbox server applies once, in order, when it starts. sqlx records a
+checksum of each file it applied, so a mailbox server refuses to start
+if an applied file has changed.
+
+- **Never edit, rename, reorder or delete a migration file that has
+  been merged.** Mailbox servers that already applied it would stop
+  starting, and ones that didn't would end up with a different schema.
+- Always add a new file at the end, with the next number:
+  `0009_what_it_does.sql`.
+- Steps only add (`CREATE TABLE`, `ALTER TABLE ... ADD COLUMN`). A new
+  column needs a default or must allow NULL, so existing rows still read.
+- Two branches adding a file with the same number: whichever merges
+  second renumbers its file to the next free one.
+- Run `cargo test -p selfchat-mailbox` after any change.
+
 ## Checks before you push
 
 **Work in batches.** Implement several issues, then run the full checks
