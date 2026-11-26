@@ -305,6 +305,12 @@ pub enum AppMessage {
         /// Left out by older apps, which leaves the current one as it is.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         banner: Option<String>,
+        /// From 0.26: the colour friends see your name in, `#rrggbb` (see
+        /// [`name_color`]); `""` goes back to the usual text colour. Each
+        /// app makes it readable on its own theme. Left out by older apps,
+        /// which leaves the current one as it is.
+        #[serde(rename = "nameColor", default, skip_serializing_if = "Option::is_none")]
+        name_color: Option<String>,
     },
     /// The chat's title or members changed.
     Chat { info: ChatInfo },
@@ -468,6 +474,12 @@ fn hex_color(c: &str) -> bool {
     c.len() == 7 && c.starts_with('#') && c[1..].chars().all(|ch| ch.is_ascii_hexdigit())
 }
 
+/// Whether a name colour in [`AppMessage::Profile`] is one to use: `#rrggbb`,
+/// or `""` for none. Anything else is ignored, keeping the current colour.
+pub fn name_color(c: &str) -> bool {
+    c.is_empty() || hex_color(c)
+}
+
 impl Banner {
     /// Reads a banner, or None if it isn't one this version understands.
     pub fn parse(s: &str) -> Option<Banner> {
@@ -603,7 +615,7 @@ mod profile_tests {
         let m: AppMessage = serde_json::from_str(old).unwrap();
         assert_eq!(
             m,
-            AppMessage::Profile { name: "Alice".into(), color: "#c8f542".into(), avatar: None, about: None, status: None, banner: None }
+            AppMessage::Profile { name: "Alice".into(), color: "#c8f542".into(), avatar: None, about: None, status: None, banner: None, name_color: None }
         );
         let json = serde_json::to_string(&m).unwrap();
         assert!(!json.contains("avatar"));
@@ -648,6 +660,7 @@ mod profile_tests {
             about: Some("Plays the cello.".into()),
             status: Some(CustomStatus { text: "On holiday".into(), emoji: Some("🌴".into()), until: Some(1_700_000_000_000) }),
             banner: None,
+            name_color: None,
         };
         let json = serde_json::to_string(&m).unwrap();
         assert!(json.contains(r#""status":{"text":"On holiday","emoji":"🌴","until":1700000000000}"#), "{json}");
@@ -660,9 +673,35 @@ mod profile_tests {
             about: Some(String::new()),
             status: Some(CustomStatus { text: String::new(), emoji: None, until: None }),
             banner: None,
+            name_color: None,
         };
         let json = serde_json::to_string(&clear).unwrap();
         assert!(json.contains(r#""about":"","status":{"text":""}"#), "{json}");
+    }
+
+    #[test]
+    fn name_colour_round_trips_and_older_apps_leave_it_out() {
+        let m = AppMessage::Profile {
+            name: "Dave".into(),
+            color: "#42c8f5".into(),
+            avatar: None,
+            about: None,
+            status: None,
+            banner: None,
+            name_color: Some("#7cb8ff".into()),
+        };
+        let json = serde_json::to_string(&m).unwrap();
+        assert!(json.contains(r##""nameColor":"#7cb8ff""##), "{json}");
+        assert_eq!(serde_json::from_str::<AppMessage>(&json).unwrap(), m);
+        let old = r##"{"t":"profile","name":"Dave","color":"#42c8f5"}"##;
+        let AppMessage::Profile { name_color: got, .. } = serde_json::from_str::<AppMessage>(old).unwrap() else { panic!() };
+        assert_eq!(got, None);
+        for ok in ["", "#7cb8ff", "#ABCDEF"] {
+            assert!(name_color(ok), "{ok}");
+        }
+        for bad in ["red", "#fff", "#7cb8ffaa", "7cb8ff", "#7cb8fg"] {
+            assert!(!name_color(bad), "{bad}");
+        }
     }
 
     #[test]
@@ -679,6 +718,7 @@ mod profile_tests {
             about: Some("Hi".into()),
             status: Some(CustomStatus { text: "Busy".into(), emoji: None, until: None }),
             banner: None,
+            name_color: None,
         };
         let json = serde_json::to_string(&m).unwrap();
         assert_eq!(
