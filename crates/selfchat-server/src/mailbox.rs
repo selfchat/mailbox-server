@@ -213,6 +213,9 @@ pub struct MailboxConfig {
     #[serde(default)]
     pub keep_forever: bool,
     pub when_full: Option<WhenFullArg>,
+    /// How many of each person's app backups are kept, 1 to 30. Leave out
+    /// to keep what the app chose (3 until it chooses).
+    pub backups_kept: Option<u32>,
 }
 
 impl MailboxConfig {
@@ -222,6 +225,7 @@ impl MailboxConfig {
             per_inbox_bytes: self.per_person_mb.map(|m| m * MB),
             keep: keep(self.keep_days, self.keep_forever).unwrap_or(current.keep),
             when_full: self.when_full.map_or(current.when_full, Into::into),
+            backups_kept: self.backups_kept.map(|n| n.clamp(1, selfchat_proto::mailbox::MAX_BACKUPS_KEPT)).or(current.backups_kept),
             ..current.clone()
         }
     }

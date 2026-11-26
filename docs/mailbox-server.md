@@ -54,7 +54,7 @@ iroh.
 | Messages for your devices | Until every one of your devices has them, or 30 days |
 | Messages for friends you hold mail for | Until their devices have them, or the time you chose |
 | Photos, videos and files you sent | Until every recipient's device has them, or 30 days (you can choose longer, or forever) |
-| Your backups | The last three |
+| Your backups | The last three (you can choose 1 to 30) |
 
 Everything is encrypted on your devices before it arrives. Your recovery
 words unlock it; the mailbox server never has them.
@@ -116,7 +116,11 @@ total_mb = 4096          # leave out for unlimited
 per_person_mb = 512      # leave out for unlimited
 keep_days = 30           # or: keep_forever = true
 when_full = "refuse"     # or "delete-oldest"
+backups_kept = 3         # backups kept for each person, 1 to 30
 ```
+
+How many backups it keeps for you can also be changed in the app, in
+Settings › Backups.
 
 ## Backups of the server
 

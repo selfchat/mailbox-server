@@ -150,7 +150,9 @@ impl Node {
             OwnerCommand::SetLimits { limits } => {
                 let mut s = self.stored_settings().await?.unwrap_or_default();
                 s.limits = limits.clone();
-                self.store_settings(&s).await
+                self.store_settings(&s).await?;
+                // Fewer backups kept takes effect straight away.
+                self.prune_all_backups().await
             }
             OwnerCommand::Unpair { device } => self.unpair_for(owner, device).await.map(|_| ()),
             OwnerCommand::SetSiblings { nodes } => self.set_siblings(nodes).await,

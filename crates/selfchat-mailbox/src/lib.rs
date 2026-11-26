@@ -35,6 +35,7 @@ use rand::Rng;
 use selfchat_proto::api::{BackupInfo, MailboxItem};
 use selfchat_proto::envelope::{Envelope, Recipient};
 use selfchat_proto::identity::DeviceCert;
+use selfchat_proto::mailbox::MAX_BACKUPS_KEPT;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use sqlx::{Row, SqlitePool};
 
@@ -121,7 +122,7 @@ impl NodeError {
 pub const DEFAULT_LOG_FILTER: &str = "info,iroh=warn,iroh_relay=warn,iroh_quinn=warn,iroh_mainline_address_lookup=warn,iroh_mdns_address_lookup=warn,tower_http=warn,sqlx=warn";
 
 /// What this mailbox can do, for `Info` and `/.well-known/selfchat`.
-pub const FEATURES: &[&str] = &["mailbox", "blobs", "backup", "inbox", "status", "backups", "sync", "name", "setup"];
+pub const FEATURES: &[&str] = &["mailbox", "blobs", "backup", "inbox", "status", "backups", "sync", "name", "setup", "backups-kept"];
 
 #[derive(Debug, Clone)]
 pub struct NodeConfig {
@@ -1068,7 +1069,7 @@ impl Node {
             .bind(info.size as i64)
             .execute(self.db())
             .await?;
-        self.prune_backups(owner, self.inner.cfg.backups_kept.max(1)).await?;
+        self.prune_backups(owner, self.backups_kept().await?).await?;
         Ok(info.clone())
     }
 
@@ -1081,6 +1082,24 @@ impl Node {
             .into_iter()
             .map(|r| BackupInfo { size: r.get::<i64, _>(0) as u64, updated_at: r.get(1) })
             .collect())
+    }
+
+    /// How many backups each owner keeps: the owner's choice
+    /// ([`selfchat_proto::mailbox::MailboxLimits::backups_kept`]), or else [`NodeConfig::backups_kept`].
+    pub(crate) async fn backups_kept(&self) -> Result<usize> {
+        let chosen = self.limits().await?.backups_kept;
+        Ok(chosen.map_or(self.inner.cfg.backups_kept, |n| n.clamp(1, MAX_BACKUPS_KEPT) as usize).max(1))
+    }
+
+    /// Applies [`Self::backups_kept`] to every owner's backups, after it
+    /// changed.
+    pub(crate) async fn prune_all_backups(&self) -> Result<()> {
+        let keep = self.backups_kept().await?;
+        let owners: Vec<String> = sqlx::query_scalar("SELECT DISTINCT owner FROM backups").fetch_all(self.db()).await?;
+        for owner in owners {
+            self.prune_backups(&owner, keep).await?;
+        }
+        Ok(())
     }
 
     /// Keeps the newest `keep` backups of an owner, deleting the rest.

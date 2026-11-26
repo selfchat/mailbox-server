@@ -299,7 +299,8 @@ impl Node {
             .bind(info.size as i64)
             .execute(self.db())
             .await?;
-        self.prune_backups(&owner, self.config().backups_kept.max(1)).await
+        let keep = self.backups_kept().await?;
+        self.prune_backups(&owner, keep).await
     }
 
     /// Where this mailbox got to with a sibling.
