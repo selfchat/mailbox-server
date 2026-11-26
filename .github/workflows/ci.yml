@@ -36,8 +36,33 @@ jobs:
   test:
     name: Tests
     runs-on: ${{ (github.event.pull_request.head.repo.fork || !github.event.repository.private) && 'ubuntu-latest' || fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
+    env:
+      # selfchat-proto comes from the private selfchat/proto over SSH: cargo
+      # uses git, with https rewritten to SSH for this job only.
+      CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+      GIT_CONFIG_COUNT: "1"
+      GIT_CONFIG_KEY_0: url.git@github.com:selfchat/proto.insteadOf
+      GIT_CONFIG_VALUE_0: https://github.com/selfchat/proto
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Read access to selfchat/proto: the deploy key and GitHub's host key
+      # go in this job's temp folder, used through GIT_SSH_COMMAND. Nothing
+      # goes in ~/.ssh or the global git config, which would stay on a
+      # self-hosted machine for the next job (and another repository's).
+      - name: Read access to selfchat/proto
+        shell: bash
+        env:
+          KEY: ${{ secrets.PROTO_DEPLOY_KEY }}
+        run: |
+          umask 077
+          tmp="$RUNNER_TEMP"
+          command -v cygpath >/dev/null && tmp="$(cygpath -m "$RUNNER_TEMP")"
+          dir="$tmp/proto-ssh"
+          mkdir -p "$dir"
+          printf '%s\n' "$KEY" > "$dir/key"
+          # GitHub's published SSH host key.
+          echo 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' > "$dir/known_hosts"
+          echo "GIT_SSH_COMMAND=ssh -i $dir/key -o IdentitiesOnly=yes -o UserKnownHostsFile=$dir/known_hosts -o StrictHostKeyChecking=yes" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
@@ -48,16 +73,37 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo test --workspace --locked
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - name: API types are up to date
-        run: |
-          cargo run -p selfchat-proto --features specta --bin export-api-types
-          git diff --exit-code packages/server-api
 
   privacy:
     name: Privacy check
     runs-on: ${{ (github.event.pull_request.head.repo.fork || !github.event.repository.private) && 'ubuntu-latest' || fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
+    env:
+      # selfchat-proto comes from the private selfchat/proto over SSH: cargo
+      # uses git, with https rewritten to SSH for this job only.
+      CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+      GIT_CONFIG_COUNT: "1"
+      GIT_CONFIG_KEY_0: url.git@github.com:selfchat/proto.insteadOf
+      GIT_CONFIG_VALUE_0: https://github.com/selfchat/proto
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Read access to selfchat/proto: the deploy key and GitHub's host key
+      # go in this job's temp folder, used through GIT_SSH_COMMAND. Nothing
+      # goes in ~/.ssh or the global git config, which would stay on a
+      # self-hosted machine for the next job (and another repository's).
+      - name: Read access to selfchat/proto
+        shell: bash
+        env:
+          KEY: ${{ secrets.PROTO_DEPLOY_KEY }}
+        run: |
+          umask 077
+          tmp="$RUNNER_TEMP"
+          command -v cygpath >/dev/null && tmp="$(cygpath -m "$RUNNER_TEMP")"
+          dir="$tmp/proto-ssh"
+          mkdir -p "$dir"
+          printf '%s\n' "$KEY" > "$dir/key"
+          # GitHub's published SSH host key.
+          echo 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' > "$dir/known_hosts"
+          echo "GIT_SSH_COMMAND=ssh -i $dir/key -o IdentitiesOnly=yes -o UserKnownHostsFile=$dir/known_hosts -o StrictHostKeyChecking=yes" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
@@ -109,8 +155,33 @@ jobs:
             runner: ubuntu-latest
           - arch: aarch64
             runner: ubuntu-24.04-arm
+    env:
+      # selfchat-proto comes from the private selfchat/proto over SSH: cargo
+      # uses git, with https rewritten to SSH for this job only.
+      CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+      GIT_CONFIG_COUNT: "1"
+      GIT_CONFIG_KEY_0: url.git@github.com:selfchat/proto.insteadOf
+      GIT_CONFIG_VALUE_0: https://github.com/selfchat/proto
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Read access to selfchat/proto: the deploy key and GitHub's host key
+      # go in this job's temp folder, used through GIT_SSH_COMMAND. Nothing
+      # goes in ~/.ssh or the global git config, which would stay on a
+      # self-hosted machine for the next job (and another repository's).
+      - name: Read access to selfchat/proto
+        shell: bash
+        env:
+          KEY: ${{ secrets.PROTO_DEPLOY_KEY }}
+        run: |
+          umask 077
+          tmp="$RUNNER_TEMP"
+          command -v cygpath >/dev/null && tmp="$(cygpath -m "$RUNNER_TEMP")"
+          dir="$tmp/proto-ssh"
+          mkdir -p "$dir"
+          printf '%s\n' "$KEY" > "$dir/key"
+          # GitHub's published SSH host key.
+          echo 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' > "$dir/known_hosts"
+          echo "GIT_SSH_COMMAND=ssh -i $dir/key -o IdentitiesOnly=yes -o UserKnownHostsFile=$dir/known_hosts -o StrictHostKeyChecking=yes" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable

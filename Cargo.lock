@@ -3,12 +3,6 @@
 version = 4
 
 [[package]]
-name = "Inflector"
-version = "0.11.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fe438c63458706e03479442743baae6c88256498e6431708f6dfc520a26515d3"
-
-[[package]]
 name = "acto"
 version = "0.8.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4734,16 +4728,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2ab42ca02749e120097e328d91d415325bdf43b1c72c4c8badf37375fe40a813"
 
 [[package]]
-name = "selfchat-community"
-version = "0.26.0"
-dependencies = [
- "selfchat-proto",
- "serde",
-]
-
-[[package]]
 name = "selfchat-mailbox"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -4778,6 +4764,7 @@ dependencies = [
 [[package]]
 name = "selfchat-proto"
 version = "0.26.0"
+source = "git+https://github.com/selfchat/proto?tag=v0.26.0#cfb264551e3e2024ada8633d8fa0625d36cfef6c"
 dependencies = [
  "base64 0.22.1",
  "bip39",
@@ -4790,8 +4777,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
- "specta",
- "specta-typescript",
  "thiserror 2.0.21",
  "x25519-dalek",
  "zeroize",
@@ -4799,7 +4784,7 @@ dependencies = [
 
 [[package]]
 name = "selfchat-push-relay"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
  "axum",
  "clap",
@@ -4812,7 +4797,7 @@ dependencies = [
 
 [[package]]
 name = "selfchat-server"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
  "age",
  "anyhow",
@@ -5130,50 +5115,6 @@ name = "sorted-index-buffer"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ea06cc588e43c632923a55450401b8f25e628131571d4e1baea1bdfdb2b5ed06"
-
-[[package]]
-name = "specta"
-version = "2.0.0-rc.22"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ab7f01e9310a820edd31c80fde3cae445295adde21a3f9416517d7d65015b971"
-dependencies = [
- "serde_json",
- "specta-macros",
- "thiserror 1.0.69",
-]
-
-[[package]]
-name = "specta-macros"
-version = "2.0.0-rc.18"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c0074b9e30ed84c6924eb63ad8d2fe71cdc82628525d84b1fcb1f2fd40676517"
-dependencies = [
- "Inflector",
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
-name = "specta-serde"
-version = "0.0.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "77216504061374659e7245eac53d30c7b3e5fe64b88da97c753e7184b0781e63"
-dependencies = [
- "specta",
- "thiserror 1.0.69",
-]
-
-[[package]]
-name = "specta-typescript"
-version = "0.0.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3220a0c365e51e248ac98eab5a6a32f544ff6f961906f09d3ee10903a4f52b2d"
-dependencies = [
- "specta",
- "specta-serde",
- "thiserror 1.0.69",
-]
 
 [[package]]
 name = "spez"

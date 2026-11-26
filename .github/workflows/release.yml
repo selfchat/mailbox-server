@@ -3,47 +3,18 @@ name: Release
 on:
   push:
     tags: ["v*"]
-  # Re-publish the API types for an existing tag.
-  workflow_dispatch:
-    inputs:
-      tag:
-        description: "Tag to publish, e.g. v0.1.0"
-        required: true
 
 permissions:
   contents: write
-  packages: write
 
-# These jobs hold the deploy key for selfchat/server-releases and a token
-# that writes packages. They run on GitHub's runners, or the runner the
+# These jobs hold the deploy key for selfchat/server-releases.
+# They run on GitHub's runners, or the runner the
 # RELEASE_RUNNER variable names. While the repository is private that's
 # the same machine as pull request checks (only collaborators can open
 # pull requests). Once it's public, pull request checks move to GitHub's
 # runners by themselves (ci.yml), so pull request code never runs where
 # releases do.
 jobs:
-  api-types:
-    name: Publish @selfchat/server-api
-    runs-on: ${{ fromJSON(vars.RELEASE_RUNNER || '"ubuntu-latest"') }}
-    env:
-      TAG: ${{ inputs.tag || github.ref_name }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ inputs.tag || github.ref }}
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 22
-          registry-url: https://npm.pkg.github.com
-          scope: "@selfchat"
-      - name: Set the package version from the tag
-        working-directory: packages/server-api
-        run: npm version --no-git-tag-version --allow-same-version "${TAG#v}"
-      - run: npm publish
-        working-directory: packages/server-api
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
   release:
     name: GitHub release
     if: github.event_name == 'push'
