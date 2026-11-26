@@ -15,6 +15,12 @@ permissions:
   contents: read
 
 # A new push to a pull request cancels its run still in progress.
+# Builds share one machine: at most four compile jobs, so a test build
+# can't use all of its memory (one did on 2026-11-26 and the runner was
+# killed).
+env:
+  CARGO_BUILD_JOBS: "4"
+
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}

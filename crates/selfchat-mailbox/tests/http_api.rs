@@ -58,6 +58,38 @@ fn signed(dev: &Device, method: Method, uri: &str, body: Vec<u8>, digest: Option
         .unwrap()
 }
 
+/// [`signed`], for the server `server` (its id), the way apps from 0.25 sign.
+fn signed_for(dev: &Device, server: &str, method: Method, uri: &str) -> Request<Body> {
+    let h = auth::sign_for(&dev.key, &dev.cert, server, method.as_str(), uri, now_ms(), &auth::body_digest(&[]));
+    Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(auth::HEADER_CERT, h.cert)
+        .header(auth::HEADER_TIME, h.time)
+        .header(auth::HEADER_SIG, h.sig)
+        .header(auth::HEADER_SERVER, h.server.unwrap())
+        .body(Body::empty())
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_request_signed_for_another_server_is_refused() {
+    let (_dir, node, app) = setup().await;
+    let me = RecoveryWords::generate();
+    let laptop = device(&me);
+    let code = node.new_pairing_code().await.unwrap();
+    let (s, _) = send(&app, json(Method::POST, "/v1/pair", &PairRequest { code, cert: laptop.cert.clone() })).await;
+    assert_eq!(s, StatusCode::OK);
+    let here = node.node_id().await.unwrap();
+    let (s, _) = send(&app, signed_for(&laptop, &here, Method::GET, "/v1/mailbox")).await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, _) = send(&app, signed_for(&laptop, "another-server", Method::GET, "/v1/mailbox")).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    // Signed the old way, for no server: still taken for now.
+    let (s, _) = send(&app, signed(&laptop, Method::GET, "/v1/mailbox", vec![], None)).await;
+    assert_eq!(s, StatusCode::OK);
+}
+
 #[tokio::test]
 async fn pair_deposit_fetch_ack() {
     let (_dir, node, app) = setup().await;
