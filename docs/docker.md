@@ -21,10 +21,12 @@ read packages: `docker login ghcr.io -u <your GitHub name>`.
 Or build it from a checkout of this repository:
 
 ```sh
-docker build -f deploy/Dockerfile -t ghcr.io/selfchat/server:v0.11.0 .
+docker build --ssh default -f deploy/Dockerfile -t ghcr.io/selfchat/server:v0.11.0 .
 ```
 
-The build takes a while.
+The build takes a while. It fetches the protocol from selfchat/proto
+through your SSH agent (`--ssh default`), so your SSH key needs access to
+that repository while it's private.
 
 ## 2. Run it
 

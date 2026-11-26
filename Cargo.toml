@@ -3,16 +3,16 @@ resolver = "2"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.26.0"
+version = "0.27.0"
 edition = "2021"
 rust-version = "1.94"
 license = "AGPL-3.0-or-later"
 repository = "https://github.com/selfchat/server"
 
 [workspace.dependencies]
-selfchat-proto = { path = "crates/selfchat-proto" }
+# The shared protocol, from selfchat/proto by tag (see CONTRIBUTING.md).
+selfchat-proto = { git = "https://github.com/selfchat/proto", tag = "v0.26.0" }
 selfchat-mailbox = { path = "crates/selfchat-mailbox" }
-selfchat-community = { path = "crates/selfchat-community" }
 
 anyhow = "1"
 axum = "0.8"
@@ -26,9 +26,6 @@ hex = "0.4"
 rand = "0.8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sha2 = "0.10"
-specta = { version = "=2.0.0-rc.22", features = ["derive"] }
-specta-typescript = "=0.0.9"
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros"] }
 thiserror = "2"
 tokio = { version = "1", features = ["full"] }

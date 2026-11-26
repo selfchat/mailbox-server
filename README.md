@@ -1,8 +1,12 @@
 # selfchat server
 
-One Linux binary for selfchat mailbox servers and community servers, plus the
-protocol crates the app depends on. The app lives in
-[selfchat/client](https://github.com/selfchat/client).
+One Linux binary for the selfchat mailbox server, and the push relay. The
+other parts of selfchat each have their own repository:
+
+- [selfchat/client](https://github.com/selfchat/client): the app
+- [selfchat/proto](https://github.com/selfchat/proto): the protocol (`selfchat-proto`) and the API types
+- [selfchat/community](https://github.com/selfchat/community): the community server
+- [selfchat/gif-relay](https://github.com/selfchat/gif-relay): the GIF relay
 
 ## Status
 
@@ -11,15 +15,10 @@ Everyday messaging are done (v0.11.0); calls come next, in Phase 4.
 
 | Area | State |
 | --- | --- |
-| `selfchat-proto`: identity and device keys, friend links, signed requests, envelopes, pairing links, signed event log, API types | Done |
-| `selfchat-proto::dm`: device-to-device messaging over iroh (ALPN `selfchat/dm/1`), MLS ciphersuite, key packages, Welcome, app messages | Done (v0.1.0) |
-| `selfchat-proto::call`: voice calls between two devices (ALPN `selfchat/call/1`): ringing over `dm`, Opus audio as datagrams, call records in chats | Done (v0.16.0) |
-| `selfchat-proto::record`: identity records on the Mainline DHT (an identity's devices and mailbox servers) | Done (v0.1.0) |
 | Pairing with the app by one-time code and QR | Done |
 | Mailbox: anyone deposits, paired devices fetch and acknowledge; deleted once every device has it, or after 30 days; per-person quota | Done |
 | Media blobs: content-addressed (BLAKE3), checked while uploading, 2 GB default limit, 30-day expiry | Done |
 | Latest encrypted backup per owner | Done |
-| `@selfchat/server-api` TypeScript types | Done |
 | The mailbox server over iroh (`selfchat-proto::node`): reachable by its key with no domain or open port; pairing links carry its iroh id | Done (v0.3.0) |
 | Key package stock per device, so friends can start a chat while you're offline | Done (v0.3.0) |
 | Built-in iroh-relay | Phase 4: Calls |
@@ -27,7 +26,6 @@ Everyday messaging are done (v0.11.0); calls come next, in Phase 4.
 | Encrypted storage, nothing identifying in logs, abuse limits, `status` and `forget` | Done (v0.11.0) |
 | Copies between a person's mailbox servers, replace a lost one | Done (v0.11.0) |
 | Scheduled backups to OpenDAL destinations (S3, SFTP, WebDAV…) | Done (v0.11.0) |
-| Community servers | Phase 5: Communities |
 | Push relay | Phase 6: Mobile |
 | Mirrors | Resilience |
 
@@ -35,13 +33,10 @@ Everyday messaging are done (v0.11.0); calls come next, in Phase 4.
 
 ```
 crates/
-  selfchat-proto/       Shared protocol: keys, envelopes, signed log, API types
   selfchat-mailbox/     Mailbox engine and its HTTP API (also embedded by the app)
-  selfchat-community/   Communities, rooms, roles, accounts, search, uploads, mirroring (Phase 5: Communities)
   selfchat-server/      The binary: CLI, modes, HTTP
   selfchat-push-relay/  Content-free push relay for Apple and Google (Phase 6: Mobile)
 migrations/sqlite|postgres
-packages/server-api/    TypeScript API types, published as @selfchat/server-api
 deploy/                 Dockerfile, docker-compose.yml, install.sh, systemd unit
 docs/                   Self-hosting guides, pulled into the docs site
 ```
@@ -80,14 +75,13 @@ passwords or sessions.
 
 ```sh
 cargo test --workspace
-cargo run -p selfchat-proto --features specta --bin export-api-types   # regenerate TS types
 ```
 
-Protocol changes land here first. The app pins `selfchat-proto` by Git tag
-(`v0.1.0` and up) and follows with a pull request that bumps it.
-
-Releasing a protocol version: bump `version` in `Cargo.toml`, tag `vX.Y.Z`
-and push the tag. CI publishes `@selfchat/server-api` to GitHub Packages.
+`selfchat-proto` comes from selfchat/proto by tag. Protocol changes land
+there first, then this repository and the app pin the new tag; see
+[CONTRIBUTING.md](CONTRIBUTING.md#protocol-changes). While it's private,
+cargo needs read access to it: with `CARGO_NET_GIT_FETCH_WITH_CLI=true`,
+cargo uses git and your usual GitHub sign-in.
 
 ## Licence
 
