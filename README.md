@@ -71,8 +71,10 @@ server.
 | PUT, GET | `/v1/backup` | owner's devices |
 
 Owner requests are signed by the device key and carry the device's
-certificate (`x-selfchat-cert`, `x-selfchat-time`, `x-selfchat-sig`); see
-`selfchat_proto::auth`. No passwords or sessions.
+certificate (`x-selfchat-cert`, `x-selfchat-time`, `x-selfchat-sig`, and from
+0.25 `x-selfchat-server`: the server's id, which the signature covers, so a
+request can't be replayed to another server); see `selfchat_proto::auth`. No
+passwords or sessions.
 
 ## Develop
 
