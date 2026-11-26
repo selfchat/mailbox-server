@@ -20,7 +20,6 @@
 //! server: only the server that was given the token knows the code.
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
-use rand::{rngs::OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
@@ -53,7 +52,7 @@ impl SetupToken {
     /// A new token for this device, working until `expires`.
     pub fn generate(device: &IdentityId, relay: Option<String>, expires: i64) -> Self {
         let mut code = [0u8; 32];
-        OsRng.fill_bytes(&mut code);
+        rand::fill(&mut code[..]);
         Self { v: 1, device: device.encode(), relay, code: B64.encode(code), expires }
     }
 

@@ -109,7 +109,7 @@ impl Vault {
         let root = key.map(|k| k.to_bytes()).unwrap_or_else(|| Zeroizing::new([0; 32]));
         let sub = |label: &str| Zeroizing::new(blake3::derive_key(label, root.as_ref()));
         Self {
-            aead: XChaCha20Poly1305::new(sub("selfchat/node-vault/seal/v1").as_ref().into()),
+            aead: XChaCha20Poly1305::new((&*sub("selfchat/node-vault/seal/v1")).into()),
             tag_key: sub("selfchat/node-vault/tag/v1"),
             file_key: sub("selfchat/node-vault/file/v1"),
             unkeyed: key.is_none(),
@@ -133,7 +133,7 @@ impl Vault {
     pub fn seal(&self, plain: &[u8]) -> Vec<u8> {
         let nonce: [u8; 24] = rand::random();
         let mut out = nonce.to_vec();
-        out.extend(self.aead.encrypt(XNonce::from_slice(&nonce), plain).expect("encryption can't fail"));
+        out.extend(self.aead.encrypt(&XNonce::from(nonce), plain).expect("encryption can't fail"));
         out
     }
 
@@ -142,7 +142,7 @@ impl Vault {
             return Err(NodeError::Sealed);
         }
         let (nonce, ct) = sealed.split_at(24);
-        self.aead.decrypt(XNonce::from_slice(nonce), ct).map_err(|_| NodeError::Sealed)
+        self.aead.decrypt(&XNonce::try_from(nonce).map_err(|_| NodeError::Sealed)?, ct).map_err(|_| NodeError::Sealed)
     }
 
     pub fn seal_str(&self, s: &str) -> Vec<u8> {
@@ -164,7 +164,7 @@ impl Vault {
     /// The keystream for a file with this nonce, positioned at `offset` of
     /// the file's contents.
     pub fn file_cipher(&self, nonce: &[u8; 24], offset: u64) -> FileCipher {
-        let mut c = XChaCha20::new(self.file_key.as_ref().into(), nonce.into());
+        let mut c = XChaCha20::new((&*self.file_key).into(), nonce.into());
         c.seek(offset);
         FileCipher(c)
     }
@@ -209,3 +209,23 @@ mod tests {
         assert_eq!(middle, &plain[333..700]);
     }
 }
+
+/// Sealed with the crypto crates before their major updates: a mailbox
+/// server's data must still open after updating.
+#[cfg(test)]
+mod made_before_the_update {
+    use super::*;
+
+    #[test]
+    fn old_sealed_data_still_opens() {
+        let v = Vault::new(Some(&StorageKey::from_bytes([3u8; 32])));
+        let sealed = hex::decode("fb4dfc7f4e5807fa1b6dc828a7a6acdcc37bce7ab44755183c859b24a1a490a54ac703d678333e84bed5f3ab5003cec9d1e2d3c5").unwrap();
+        assert_eq!(v.open(&sealed).unwrap(), b"golden vault");
+        assert_eq!(v.tag("kind", "value"), "cLEeocyCGSqRy5L9DUZPl94yHFs5PX7o");
+        let mut c = v.file_cipher(&[4u8; 24], 0);
+        let mut buf = *b"golden file stream";
+        c.apply(&mut buf);
+        assert_eq!(hex::encode(buf), "4b087650f5246cc8c52f9b04c33a21872dc8");
+    }
+}
+

@@ -2,7 +2,6 @@
 //! friend codes ([`crate::friend_code`]). 8 characters, shown `7KQ2-M9XD`:
 //! 40 bits.
 
-use rand::{rngs::OsRng, RngCore};
 
 /// No 0/O or 1/I, so codes read aloud or typed don't get mixed up. 32
 /// letters, so each random byte maps to one evenly.
@@ -11,7 +10,7 @@ pub const ALPHABET: &[u8] = b"23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
 /// A fresh code, shown as `XXXX-XXXX`.
 pub fn new_code() -> String {
     let mut bytes = [0u8; 8];
-    OsRng.fill_bytes(&mut bytes);
+    rand::fill(&mut bytes[..]);
     let chars: String = bytes.iter().map(|b| ALPHABET[(*b as usize) % ALPHABET.len()] as char).collect();
     format!("{}-{}", &chars[..4], &chars[4..])
 }

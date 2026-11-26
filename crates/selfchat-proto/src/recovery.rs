@@ -28,7 +28,6 @@ use chacha20poly1305::{
     aead::{Aead, KeyInit, Payload},
     XChaCha20Poly1305, XNonce,
 };
-use rand::{rngs::OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 use x25519_dalek::{PublicKey, StaticSecret};
 use zeroize::Zeroizing;
@@ -77,12 +76,12 @@ pub fn split(words: &RecoveryWords, threshold: u8, count: u8) -> Result<Vec<Shar
     }
     let secret = words.entropy();
     let mut set = [0u8; 16];
-    OsRng.fill_bytes(&mut set);
+    rand::fill(&mut set[..]);
     let set = B64.encode(set);
     let account = words.identity().id().encode();
     // coefficients[b] = the random polynomial for byte b, constant term first.
     let mut coefficients = Zeroizing::new(vec![0u8; 32 * threshold as usize]);
-    OsRng.fill_bytes(&mut coefficients);
+    rand::fill(&mut coefficients[..]);
     for b in 0..32 {
         coefficients[b * threshold as usize] = secret[b];
     }
@@ -170,7 +169,7 @@ pub struct HelpKey(StaticSecret);
 
 impl HelpKey {
     pub fn generate() -> Self {
-        Self(StaticSecret::random_from_rng(OsRng))
+        Self(StaticSecret::from(rand::random::<[u8; 32]>()))
     }
 
     pub fn public(&self) -> [u8; 32] {
@@ -188,7 +187,7 @@ impl HelpKey {
         let shared = self.0.diffie_hellman(&PublicKey::from(sender));
         let key = seal_key(shared.as_bytes(), &sender, &self.public());
         XChaCha20Poly1305::new((&*key).into())
-            .decrypt(XNonce::from_slice(nonce), Payload { msg: ct, aad: SEAL_AAD })
+            .decrypt(&XNonce::try_from(nonce).map_err(|_| Error::BadEnvelope)?, Payload { msg: ct, aad: SEAL_AAD })
             .map_err(|_| Error::BadSignature)
     }
 }
@@ -208,14 +207,14 @@ fn seal_key(shared: &[u8; 32], sender: &[u8; 32], recipient: &[u8; 32]) -> Zeroi
 /// then XChaCha20-Poly1305. Output: `sender public (32) || nonce (24) ||
 /// ciphertext`.
 pub fn seal_to(recipient: &[u8; 32], plaintext: &[u8]) -> Result<Vec<u8>> {
-    let mine = StaticSecret::random_from_rng(OsRng);
+    let mine = StaticSecret::from(rand::random::<[u8; 32]>());
     let sender = PublicKey::from(&mine).to_bytes();
     let shared = mine.diffie_hellman(&PublicKey::from(*recipient));
     let key = seal_key(shared.as_bytes(), &sender, recipient);
     let mut nonce = [0u8; 24];
-    OsRng.fill_bytes(&mut nonce);
+    rand::fill(&mut nonce[..]);
     let ct = XChaCha20Poly1305::new((&*key).into())
-        .encrypt(XNonce::from_slice(&nonce), Payload { msg: plaintext, aad: SEAL_AAD })
+        .encrypt(&XNonce::from(nonce), Payload { msg: plaintext, aad: SEAL_AAD })
         .map_err(|_| Error::BadEnvelope)?;
     let mut out = Vec::with_capacity(32 + 24 + ct.len());
     out.extend_from_slice(&sender);
@@ -388,3 +387,61 @@ mod tests {
         assert!(HelpRequest::parse("selfchat://add/abc").is_err());
     }
 }
+
+/// Values made by the crypto crates before their major updates (ed25519 2,
+/// x25519 2, chacha20poly1305 0.10, sha2 0.10, hkdf 0.12, bip39 2, rand
+/// 0.8). Keys, signatures and sealed data from those versions must still
+/// come out and open the same, or existing accounts would break.
+#[cfg(test)]
+mod made_before_the_update {
+    use super::*;
+    use crate::identity::{safety_code, DeviceCert, DeviceKey, Identity};
+
+    fn words() -> RecoveryWords {
+        RecoveryWords::from_entropy(&[7u8; 32])
+    }
+
+    #[test]
+    fn recovery_words_give_the_same_keys() {
+        let w = words();
+        assert_eq!(
+            w.phrase().as_str(),
+            "alpha deal scrub asthma idea logic bright thought alpha deal scrub asthma idea logic bright thought alpha deal scrub asthma idea logic bright truly"
+        );
+        assert_eq!(w.identity().id().encode(), "eYhI89AxVt6FaHIoucRndV2Lf4m5Wba3wtclHRevAEY");
+        assert_eq!(hex::encode(*w.backup_key()), "31df0493d261177bae1e24970c667775d42d622b34b3ebccd41bc45529e3dc0d");
+        assert_eq!(hex::encode(*w.inbox_root()), "0d9f5e47c158a958be42dda66449e473af68ebfbc7c627e85988a24eb024f1e9");
+        assert_eq!(hex::encode(*w.derive("selfchat/own-notes/v1")), "a3c60c275cb0e1d8ffc4d6776515715e01a839970a57201a2988e11e4cbb9c94");
+        let other = RecoveryWords::from_entropy(&[8u8; 32]).identity().id();
+        assert_eq!(safety_code(&w.identity().id(), &other), "17532 60939 09231 24796 50053 07721 36944 48469 03657 05652 31131 14004");
+    }
+
+    #[test]
+    fn signatures_and_certificates_are_the_same() {
+        let id: Identity = words().identity();
+        let device = DeviceKey::from_bytes(&[9u8; 32]);
+        assert_eq!(device.public().encode(), "_RckOFqgx1tk-3jNYC-h2ZH96_drE8WO1wLqyDXp9hg");
+        assert_eq!(
+            hex::encode(device.sign(b"selfchat golden").to_bytes()),
+            "0e7c11fd2ff598a47e6302c06b7870941b741254061b38451bbdaeb87e9636d29f3a681684fe34a48660ec725f22cf5b1ce931728e51f83b2deba3f3fe5ae80c"
+        );
+        assert_eq!(
+            hex::encode(id.sign(b"selfchat golden").to_bytes()),
+            "2bca9b2e982b680202bbb5fb2715bf70c671425aff5c0be0354f61e175228d881858132fa72039be1934620113a83752d56f514906cc0ca94ffcbb3c0842bc07"
+        );
+        let old: DeviceCert = serde_json::from_str(r#"{"identity":"eYhI89AxVt6FaHIoucRndV2Lf4m5Wba3wtclHRevAEY","device":"_RckOFqgx1tk-3jNYC-h2ZH96_drE8WO1wLqyDXp9hg","created_at":1,"signature":"mWCkWBKMKqLoLTD8ncCvVie78EdKHVmeEWK5SGsaF6MmkQhU-UcsqaqUXVUg_NPi3QAHxOnro6ks-zW6OAtXCg"}"#).unwrap();
+        assert!(old.verify(), "a certificate made before still verifies");
+        assert_eq!(id.certify(&device, 1), old, "and comes out the same");
+    }
+
+    #[test]
+    fn sealed_shares_and_recovery_still_open() {
+        let help = HelpKey(StaticSecret::from([5u8; 32]));
+        assert_eq!(hex::encode(help.public()), "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495d");
+        let sealed = hex::decode("fe0da1aabc55e515a75278d017c98ed0d4feec09fc9a01ffccb8e9bd55ca722f0d69d44292d81dde7f9ac5c982f828eeaa0e6f54c3cf9af72f804c5b09ca422595eb185c1bfe578131489c5433548224fe6879d2").unwrap();
+        assert_eq!(help.open(&sealed).unwrap(), b"golden share");
+        let shares: Vec<Share> = serde_json::from_str(r#"[{"set":"Rkfj35pMyVHnJlgSjg5p_A","account":"eYhI89AxVt6FaHIoucRndV2Lf4m5Wba3wtclHRevAEY","threshold":2,"count":3,"index":1,"data":"CbUWzZ06jRAkyij4iYZtamruvYcJkp1tAy7MINypiwo"},{"set":"Rkfj35pMyVHnJlgSjg5p_A","account":"eYhI89AxVt6FaHIoucRndV2Lf4m5Wba3wtclHRevAEY","threshold":2,"count":3,"index":2,"data":"G3gliCh9CClBhlniAB7T3d3OaBwbNijTD1WKSapABB0"}]"#).unwrap();
+        assert_eq!(combine(&shares).unwrap().phrase().as_str(), words().phrase().as_str());
+    }
+}
+

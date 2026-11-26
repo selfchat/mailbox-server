@@ -31,7 +31,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use rand::Rng;
+use rand::RngExt;
 use selfchat_proto::api::{BackupInfo, MailboxItem};
 use selfchat_proto::envelope::{Envelope, Recipient};
 use selfchat_proto::identity::DeviceCert;
@@ -438,9 +438,9 @@ impl Node {
         // Made before the await: the thread's RNG can't cross it, and the
         // future must be Send so the desktop app can run the mailbox.
         let code = {
-            let mut rng = rand::thread_rng();
+            let mut rng = rand::rng();
             (0..3)
-                .map(|_| (0..4).map(|_| ALPHABET[rng.gen_range(0..ALPHABET.len())] as char).collect::<String>())
+                .map(|_| (0..4).map(|_| ALPHABET[rng.random_range(0..ALPHABET.len())] as char).collect::<String>())
                 .collect::<Vec<_>>()
                 .join("-")
         };

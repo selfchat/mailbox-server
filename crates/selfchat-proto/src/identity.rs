@@ -8,7 +8,6 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
 use bip39::{Language, Mnemonic};
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use hkdf::Hkdf;
-use rand::{rngs::OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use zeroize::Zeroizing;
@@ -30,7 +29,7 @@ pub struct RecoveryWords(Mnemonic);
 impl RecoveryWords {
     pub fn generate() -> Self {
         let mut entropy = Zeroizing::new([0u8; 32]);
-        OsRng.fill_bytes(entropy.as_mut());
+        rand::fill(entropy.as_mut_slice());
         let m = Mnemonic::from_entropy_in(Language::English, entropy.as_ref())
             .expect("32 bytes of entropy is a valid 24-word mnemonic");
         Self(m)
@@ -156,7 +155,7 @@ pub struct DeviceKey {
 impl DeviceKey {
     pub fn generate() -> Self {
         Self {
-            key: SigningKey::generate(&mut OsRng),
+            key: SigningKey::from_bytes(&rand::random()),
         }
     }
 
