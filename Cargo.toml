@@ -13,6 +13,8 @@ repository = "https://github.com/selfchat/server"
 # The shared protocol, from selfchat/proto by tag (see CONTRIBUTING.md).
 selfchat-proto = { git = "https://github.com/selfchat/proto", tag = "v0.26.0" }
 selfchat-mailbox = { path = "crates/selfchat-mailbox" }
+# GIF search, from selfchat/gif-relay by tag, built on the same protocol tag.
+selfchat-gifs = { git = "https://github.com/selfchat/gif-relay", rev = "de747d3493dd59830b237879fef6e7e5ed5132d9" }
 
 anyhow = "1"
 axum = "0.8"

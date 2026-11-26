@@ -15,8 +15,12 @@ pub mod http;
 pub mod iroh_api;
 
 pub mod files;
+/// GIF search, from selfchat-gifs (selfchat/gif-relay): the one copy the
+/// mailbox, the GIF relay and the app share.
 #[cfg(feature = "gifs")]
-pub mod gifs;
+pub mod gifs {
+    pub use selfchat_gifs::*;
+}
 #[cfg(feature = "gifs")]
 pub use gifs::{GifProvider, GifService};
 mod legacy;
@@ -100,6 +104,17 @@ pub enum NodeError {
 }
 
 pub type Result<T> = std::result::Result<T, NodeError>;
+
+#[cfg(feature = "gifs")]
+impl From<gifs::GifError> for NodeError {
+    fn from(e: gifs::GifError) -> Self {
+        match e {
+            gifs::GifError::Service => Self::GifService,
+            gifs::GifError::NotFound => Self::NotFound,
+            gifs::GifError::TooLarge => Self::TooLarge,
+        }
+    }
+}
 
 impl NodeError {
     /// The code apps act on, in [`selfchat_proto::node::MailboxResponse::Error`].
@@ -354,7 +369,7 @@ impl Node {
         self.friend_gifs_allowed(key).await?;
         #[cfg(feature = "gifs")]
         if let Some(g) = &self.inner.gifs {
-            return g.search(query, page).await;
+            return Ok(g.search(query, page).await?);
         }
         let _ = (query, page);
         Err(NodeError::Unsupported)
@@ -373,7 +388,7 @@ impl Node {
         }
         #[cfg(feature = "gifs")]
         if let Some(g) = &self.inner.gifs {
-            return if offset == 0 { g.part(id, preview, offset, max).await } else { g.cached_part(id, preview, offset, max) };
+            return Ok(if offset == 0 { g.part(id, preview, offset, max).await } else { g.cached_part(id, preview, offset, max) }?);
         }
         let _ = (id, preview, offset, max);
         Err(NodeError::Unsupported)
@@ -387,7 +402,7 @@ impl Node {
         self.authorize(cert).await?;
         #[cfg(feature = "gifs")]
         if let Some(g) = &self.inner.gifs {
-            return g.search(query, page).await;
+            return Ok(g.search(query, page).await?);
         }
         let _ = (query, page);
         Err(NodeError::Unsupported)
@@ -398,7 +413,7 @@ impl Node {
         self.authorize(cert).await?;
         #[cfg(feature = "gifs")]
         if let Some(g) = &self.inner.gifs {
-            return g.part(id, preview, offset, max).await;
+            return Ok(g.part(id, preview, offset, max).await?);
         }
         let _ = (id, preview, offset, max);
         Err(NodeError::Unsupported)
