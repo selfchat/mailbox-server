@@ -305,7 +305,7 @@ pub enum AppMessage {
         /// Left out by older apps, which leaves the current one as it is.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         banner: Option<String>,
-        /// From 0.24: the colour friends see your name in, `#rrggbb` (see
+        /// From 0.26: the colour friends see your name in, `#rrggbb` (see
         /// [`name_color`]); `""` goes back to the usual text colour. Each
         /// app makes it readable on its own theme. Left out by older apps,
         /// which leaves the current one as it is.
