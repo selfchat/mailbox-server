@@ -1,6 +1,6 @@
 [package]
 name = "selfchat-server"
-description = "One binary for selfchat mailbox servers and community servers"
+description = "The selfchat mailbox server"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
