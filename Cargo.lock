@@ -1024,7 +1024,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c54e03a951783e8b327515db3f2a2fd0e3bed362a96b066f341ce66ed49b4ead"
 dependencies = [
  "data-encoding",
- "syn 2.0.119",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -4729,7 +4729,7 @@ checksum = "2ab42ca02749e120097e328d91d415325bdf43b1c72c4c8badf37375fe40a813"
 
 [[package]]
 name = "selfchat-mailbox"
-version = "0.27.0"
+version = "0.28.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -4763,8 +4763,8 @@ dependencies = [
 
 [[package]]
 name = "selfchat-proto"
-version = "0.26.0"
-source = "git+https://github.com/selfchat/proto?tag=v0.26.0#cfb264551e3e2024ada8633d8fa0625d36cfef6c"
+version = "0.27.0"
+source = "git+https://github.com/selfchat/proto?tag=v0.27.0#8ae3d66b0fc5978fa9c8413a97c88100139cb641"
 dependencies = [
  "base64 0.22.1",
  "bip39",
@@ -4784,7 +4784,7 @@ dependencies = [
 
 [[package]]
 name = "selfchat-push-relay"
-version = "0.27.0"
+version = "0.28.0"
 dependencies = [
  "axum",
  "clap",
@@ -4797,7 +4797,7 @@ dependencies = [
 
 [[package]]
 name = "selfchat-server"
-version = "0.27.0"
+version = "0.28.0"
 dependencies = [
  "age",
  "anyhow",
