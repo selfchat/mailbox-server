@@ -106,6 +106,7 @@ impl Node {
         let tag = self.device_tag(&found.device);
         let owner = self.owner_tag(&found.identity);
         let mut tx = self.db().begin().await?;
+        sqlx::query("DELETE FROM wake_targets WHERE device = ?").bind(&tag).execute(&mut *tx).await?;
         sqlx::query("DELETE FROM devices WHERE tag = ?").bind(&tag).execute(&mut *tx).await?;
         sqlx::query("INSERT OR REPLACE INTO revoked_devices (tag, revoked_at) VALUES (?, ?)")
             .bind(&tag)

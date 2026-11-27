@@ -218,6 +218,7 @@ impl Node {
             .bind(received_at)
             .execute(self.db())
             .await?;
+        self.wake_for_slot(&slot);
         Ok(())
     }
 

@@ -26,6 +26,7 @@ pub mod mailbox;
 mod status;
 pub mod sync;
 pub mod vault;
+pub mod wake;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -124,6 +125,9 @@ pub const DEFAULT_LOG_FILTER: &str = "info,iroh=warn,iroh_relay=warn,iroh_quinn=
 /// What this mailbox can do, for `Info` and `/.well-known/selfchat`.
 pub const FEATURES: &[&str] = &["mailbox", "blobs", "backup", "inbox", "status", "backups", "sync", "name", "setup", "backups-kept"];
 
+/// Said in addition to [`FEATURES`] when the mailbox can wake phones.
+pub const FEATURE_WAKE: &str = "wake";
+
 #[derive(Debug, Clone)]
 pub struct NodeConfig {
     pub data_dir: PathBuf,
@@ -152,6 +156,11 @@ pub struct NodeConfig {
     pub pairing_ttl_ms: i64,
     /// What each sender may do without being an owner, per minute.
     pub rate_limits: limits::RateLimits,
+    /// The least time between two mail wake-ups of the same device.
+    pub wake_gap_ms: i64,
+    /// Let wake-ups go to addresses on this machine or its network
+    /// (refused by default, so a phone can't aim the server at them).
+    pub wake_allow_private: bool,
     /// GIF search for the owners, through the mailbox: one service or
     /// both (KLIPY and GIPHY). Off when empty.
     #[cfg(feature = "gifs")]
@@ -173,6 +182,8 @@ impl NodeConfig {
             backups_kept: 3,
             pairing_ttl_ms: 15 * 60 * 1000,
             rate_limits: limits::RateLimits::default(),
+            wake_gap_ms: selfchat_proto::push::MIN_WAKE_GAP_MS,
+            wake_allow_private: false,
             #[cfg(feature = "gifs")]
             gifs: Vec::new(),
         }
@@ -211,6 +222,8 @@ struct Inner {
     share_gifs: std::sync::atomic::AtomicBool,
     /// The relay this server runs itself, if any.
     own_relay: std::sync::Mutex<Option<String>>,
+    /// When each device (tag) was last woken for mail, in ms.
+    last_wake: std::sync::Mutex<std::collections::HashMap<String, i64>>,
     /// How far each reader has read each file in parts, from the start.
     reads: std::sync::Mutex<std::collections::HashMap<(String, String), u64>>,
 }
@@ -251,6 +264,7 @@ impl Node {
                 share_gifs: Default::default(),
                 reads: Default::default(),
                 own_relay: Default::default(),
+                last_wake: Default::default(),
             }),
         };
         let share = node.meta(META_SHARE_GIFS).await?.is_some();
@@ -274,6 +288,9 @@ impl Node {
     /// `"gifs=klipy"` and/or `"gifs=giphy"` when it's set up with GIF search.
     pub fn features(&self) -> Vec<String> {
         let mut f: Vec<String> = FEATURES.iter().map(|f| f.to_string()).collect();
+        if cfg!(feature = "wake") {
+            f.push(FEATURE_WAKE.into());
+        }
         if self.has_gifs() {
             f.push("gifs".into());
             // Which service, for the "Powered by" line (older apps ignore it).
@@ -699,6 +716,7 @@ impl Node {
             .bind(now_ms())
             .execute(self.db())
             .await?;
+        self.wake_for_slot(&slot);
         Ok(id)
     }
 
