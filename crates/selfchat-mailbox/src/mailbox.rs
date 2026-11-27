@@ -137,8 +137,11 @@ impl Node {
             OwnerCommand::Release { inbox } => {
                 let slot = self.inbox_slot(inbox);
                 self.require_own_inbox(owner, &slot).await?;
-                sqlx::query("DELETE FROM mail WHERE slot = ?").bind(&slot).execute(self.db()).await?;
-                sqlx::query("DELETE FROM inboxes WHERE slot = ?").bind(&slot).execute(self.db()).await?;
+                // One step: a deposit can't land between the two deletes.
+                let mut tx = self.db().begin().await?;
+                sqlx::query("DELETE FROM inboxes WHERE slot = ?").bind(&slot).execute(&mut *tx).await?;
+                sqlx::query("DELETE FROM mail WHERE slot = ?").bind(&slot).execute(&mut *tx).await?;
+                tx.commit().await?;
                 Ok(())
             }
             OwnerCommand::Clear { inbox } => {
@@ -148,9 +151,13 @@ impl Node {
                 Ok(())
             }
             OwnerCommand::SetLimits { limits } => {
-                let mut s = self.stored_settings().await?.unwrap_or_default();
-                s.limits = limits.clone();
-                self.store_settings(&s).await?;
+                {
+                    // Read, change and write back with no other change between.
+                    let _step = self.inner.settings_lock.lock().await;
+                    let mut s = self.stored_settings().await?.unwrap_or_default();
+                    s.limits = limits.clone();
+                    self.store_settings(&s).await?;
+                }
                 // Fewer backups kept takes effect straight away.
                 self.prune_all_backups().await
             }
@@ -234,9 +241,10 @@ impl Node {
         let slot = self.inbox_slot(&rule.inbox);
         // Someone else already holds mail for this inbox here: theirs stays.
         self.require_own_inbox(owner, &slot).await?;
-        sqlx::query(
+        let held = sqlx::query(
             "INSERT INTO inboxes (slot, rule, added_at, owner) VALUES (?, ?, ?, ?)
-             ON CONFLICT(slot) DO UPDATE SET rule = excluded.rule",
+             ON CONFLICT(slot) DO UPDATE SET rule = excluded.rule
+             WHERE excluded.owner IS NULL OR inboxes.owner IS NULL OR inboxes.owner = excluded.owner",
         )
         .bind(&slot)
         .bind(self.vault().seal_json(rule))
@@ -244,6 +252,10 @@ impl Node {
         .bind(owner)
         .execute(self.db())
         .await?;
+        // Two owners holding the same new inbox at once: the first one's stays.
+        if held.rows_affected() == 0 {
+            return Err(NodeError::NotAllowed);
+        }
         Ok(())
     }
 
@@ -313,24 +325,25 @@ impl Node {
         let device = self.device_tag(device);
         // A few devices per inbox: someone with the key can't add so many
         // that mail is never collected by all of them and never deleted.
-        let known = sqlx::query("SELECT COUNT(*), SUM(device = ?2) FROM inbox_devices WHERE slot = ?1")
-            .bind(&slot)
-            .bind(&device)
-            .fetch_one(self.db())
-            .await?;
-        let (count, mine): (i64, Option<i64>) = (known.get(0), known.get(1));
-        if mine.unwrap_or(0) == 0 && count >= MAX_INBOX_DEVICES {
-            return Err(NodeError::Full);
-        }
-        sqlx::query(
-            "INSERT INTO inbox_devices (slot, device, last_seen) VALUES (?, ?, ?)
+        // Counted and added in one statement, so devices arriving together
+        // can't all be the one that fits.
+        let added = sqlx::query(
+            "INSERT INTO inbox_devices (slot, device, last_seen)
+             SELECT ?1, ?2, ?3
+             WHERE EXISTS (SELECT 1 FROM inbox_devices WHERE slot = ?1 AND device = ?2)
+                OR (SELECT COUNT(*) FROM inbox_devices WHERE slot = ?1) < ?4
              ON CONFLICT(slot, device) DO UPDATE SET last_seen = excluded.last_seen",
         )
         .bind(&slot)
         .bind(&device)
         .bind(now_ms())
+        .bind(MAX_INBOX_DEVICES)
         .execute(self.db())
-        .await?;
+        .await?
+        .rows_affected();
+        if added == 0 {
+            return Err(NodeError::Full);
+        }
         self.fetch_slot(&slot, &device, limit).await
     }
 
@@ -343,7 +356,8 @@ impl Node {
         sqlx::query(
             "DELETE FROM mail WHERE slot = ?1 AND
                (SELECT COUNT(*) FROM mail_acks a WHERE a.mail_id = mail.id) >=
-               (SELECT COUNT(*) FROM inbox_devices d WHERE d.slot = ?1)",
+               (SELECT COUNT(*) FROM inbox_devices d WHERE d.slot = ?1) AND
+               (SELECT COUNT(*) FROM inbox_devices d WHERE d.slot = ?1) > 0",
         )
         .bind(&slot)
         .execute(&mut *tx)
