@@ -39,3 +39,9 @@ uuid = { version = "1", features = ["v4"] }
 codegen-units = 1
 lto = true
 strip = true
+
+# The relay's tests make a 2048-bit RSA key; slow without optimisation.
+[profile.dev.package.num-bigint-dig]
+opt-level = 3
+[profile.dev.package.rsa]
+opt-level = 3
