@@ -131,6 +131,10 @@ pub const FEATURES: &[&str] = &["mailbox", "blobs", "backup", "inbox", "status",
 /// Said in addition to [`FEATURES`] when the mailbox can wake phones.
 pub const FEATURE_WAKE: &str = "wake";
 
+/// A phone may hold one quiet connection here and be told over it when to
+/// collect ([`selfchat_proto::node::MailboxRequest::Listen`]).
+pub const FEATURE_LISTEN: &str = "listen";
+
 /// Said when the server's config file sets limits: they're applied again
 /// on every start, over what the app set, so the app shows them as set on
 /// the server.
@@ -240,6 +244,8 @@ struct Inner {
     limits_from_config: std::sync::atomic::AtomicBool,
     /// When each device (tag) was last woken for mail, in ms.
     last_wake: std::sync::Mutex<std::collections::HashMap<String, i64>>,
+    /// Wake-ups for devices listening here: the owner (a tag) and why.
+    listeners: tokio::sync::broadcast::Sender<(String, selfchat_proto::push::WakeKind)>,
     /// How far each reader has read each file in parts, from the start.
     reads: std::sync::Mutex<std::collections::HashMap<(String, String), u64>>,
 }
@@ -282,6 +288,7 @@ impl Node {
                 own_relay: Default::default(),
                 limits_from_config: Default::default(),
                 last_wake: Default::default(),
+                listeners: tokio::sync::broadcast::channel(64).0,
             }),
         };
         let share = node.meta(META_SHARE_GIFS).await?.is_some();
@@ -310,6 +317,9 @@ impl Node {
     /// `"gifs=klipy"` and/or `"gifs=giphy"` when it's set up with GIF search.
     pub fn features(&self) -> Vec<String> {
         let mut f: Vec<String> = FEATURES.iter().map(|f| f.to_string()).collect();
+        if cfg!(feature = "iroh") {
+            f.push(FEATURE_LISTEN.into());
+        }
         if cfg!(feature = "wake") {
             f.push(FEATURE_WAKE.into());
         }
