@@ -213,6 +213,21 @@ struct Inner {
     own_relay: std::sync::Mutex<Option<String>>,
     /// How far each reader has read each file in parts, from the start.
     reads: std::sync::Mutex<std::collections::HashMap<(String, String), u64>>,
+    /// Held from checking the limits to storing the mail, so two deposits
+    /// can't both fit under a limit that only has room for one.
+    mail_lock: tokio::sync::Mutex<()>,
+    /// Held while the settings are read, changed and written back, so two
+    /// changes at once can't undo each other.
+    settings_lock: tokio::sync::Mutex<()>,
+    /// Held while a part is checked against the upload and appended, and
+    /// while a finished upload is set aside.
+    upload_lock: tokio::sync::Mutex<()>,
+    /// Held while a backup gets its date, its file and its row, and while
+    /// backups are pruned.
+    backup_lock: tokio::sync::Mutex<()>,
+    /// Held while a file's owner quota is checked and the file is kept, and
+    /// while a file is deleted.
+    files_lock: tokio::sync::Mutex<()>,
 }
 
 fn valid_hash(hash: &str) -> bool {
@@ -250,6 +265,11 @@ impl Node {
                 gifs,
                 share_gifs: Default::default(),
                 reads: Default::default(),
+                mail_lock: Default::default(),
+                settings_lock: Default::default(),
+                upload_lock: Default::default(),
+                backup_lock: Default::default(),
+                files_lock: Default::default(),
                 own_relay: Default::default(),
             }),
         };
@@ -601,7 +621,9 @@ impl Node {
 
     /// Hands out one key package per device of `identity`, each only once.
     pub async fn claim_key_packages(&self, identity: &str) -> Result<Vec<String>> {
-        let mut tx = self.db().begin().await?;
+        // Takes the write lock first (this reads, then deletes): two claims
+        // at once wait for each other instead of one failing as "locked".
+        let mut tx = self.db().begin_with("BEGIN IMMEDIATE").await?;
         let rows = sqlx::query(
             "SELECT k.seq, k.key_package FROM key_packages k
              WHERE k.owner = ? AND k.seq = (SELECT MIN(seq) FROM key_packages WHERE device = k.device)",
@@ -688,18 +710,42 @@ impl Node {
     /// not say who sent it. Refused before anything is stored if the mailbox
     /// doesn't hold mail for the recipient or there's no room.
     pub async fn deposit(&self, env: &Envelope) -> Result<String> {
-        let json = serde_json::to_string(env).expect("envelope serializes");
-        let slot = self.slot_with_room(env, json.len() as u64).await?;
         let id = uuid::Uuid::new_v4().to_string();
-        sqlx::query("INSERT INTO mail (id, slot, envelope, size, received_at) VALUES (?, ?, ?, ?, ?)")
-            .bind(&id)
-            .bind(&slot)
-            .bind(self.vault().seal_str(&json))
-            .bind(json.len() as i64)
-            .bind(now_ms())
-            .execute(self.db())
-            .await?;
+        self.store_mail(env, &id, now_ms(), false).await?;
         Ok(id)
+    }
+
+    /// Checks the limits and stores the mail as one step: nobody else's
+    /// mail is stored between the two, so the limits hold however many
+    /// deposits arrive at once. The mail is stored only if its owner or
+    /// inbox is still here in that same statement, so mail can't land in
+    /// an inbox that was released a moment ago. With `ignore_duplicate`, mail
+    /// with this id that's already here is left alone.
+    pub(crate) async fn store_mail(&self, env: &Envelope, id: &str, received_at: i64, ignore_duplicate: bool) -> Result<String> {
+        let json = serde_json::to_string(env).expect("envelope serializes");
+        let _step = self.inner.mail_lock.lock().await;
+        let slot = self.slot_with_room(env, json.len() as u64).await?;
+        let stored = sqlx::query(
+            "INSERT OR IGNORE INTO mail (id, slot, envelope, size, received_at)
+             SELECT ?1, ?2, ?3, ?4, ?5
+             WHERE EXISTS (SELECT 1 FROM owners WHERE tag = ?2) OR EXISTS (SELECT 1 FROM inboxes WHERE slot = ?2)",
+        )
+        .bind(id)
+        .bind(&slot)
+        .bind(self.vault().seal_str(&json))
+        .bind(json.len() as i64)
+        .bind(received_at)
+        .execute(self.db())
+        .await?
+        .rows_affected();
+        if stored == 0 && !ignore_duplicate {
+            // Gone since the check (or a mail id used twice, which a fresh one never is).
+            return Err(match env.validate()? {
+                Recipient::Identity(_) => NodeError::UnknownRecipient,
+                Recipient::Inbox(_) => NodeError::NotHeld,
+            });
+        }
+        Ok(slot)
     }
 
     /// Where mail `env` goes, once there's room for `size` more bytes under
@@ -837,6 +883,9 @@ impl Node {
     /// once all `total` bytes are there.
     async fn upload_part(&self, name: &str, offset: u64, data: &[u8], total: u64) -> Result<Option<PathBuf>> {
         use tokio::io::AsyncWriteExt as _;
+        // One part at a time: a part sent twice (a retry while the first is
+        // still arriving) can't be appended twice.
+        let _part = self.inner.upload_lock.lock().await;
         let path = self.upload_path(name);
         tokio::fs::create_dir_all(path.parent().expect("has parent")).await?;
         let have = match tokio::fs::metadata(&path).await {
@@ -855,7 +904,15 @@ impl Node {
             .await?;
         f.write_all(data).await?;
         f.flush().await?;
-        Ok((offset + data.len() as u64 == total).then_some(path))
+        if offset + data.len() as u64 != total {
+            return Ok(None);
+        }
+        // Set the finished upload aside under its own name, so a new upload
+        // that starts at once (and truncates this name) can't change it while
+        // it's being copied.
+        let done = path.with_extension(format!("done-{}", uuid::Uuid::new_v4()));
+        tokio::fs::rename(&path, &done).await?;
+        Ok(Some(done))
     }
 
     /// Stores part of a file for `owner`. The file is kept once complete and
@@ -955,6 +1012,7 @@ impl Node {
     }
 
     async fn drop_blob_tag(&self, tag: &str) -> Result<()> {
+        let _step = self.inner.files_lock.lock().await;
         remove_if_exists(&self.blob_path(tag)).await?;
         sqlx::query("DELETE FROM blobs WHERE tag = ?").bind(tag).execute(self.db()).await?;
         Ok(())
@@ -1014,9 +1072,14 @@ impl Node {
         if bytes.len() as u64 > self.inner.cfg.max_backup_bytes {
             return Err(NodeError::TooLarge);
         }
-        let (owner, info) = self.next_backup(identity, bytes.len() as u64).await?;
-        files::write_sealed(self.vault(), &self.backup_path(&owner, info.updated_at), bytes).await?;
-        self.record_backup(&owner, &info).await
+        let tmp = self.backup_tmp_path();
+        files::write_sealed(self.vault(), &tmp, bytes).await?;
+        self.keep_backup(identity, &tmp, bytes.len() as u64).await
+    }
+
+    /// Where a backup is written before it gets its date and its place.
+    fn backup_tmp_path(&self) -> PathBuf {
+        self.inner.cfg.data_dir.join("backups").join(format!("{}.tmp", uuid::Uuid::new_v4()))
     }
 
     /// [`Self::put_backup`] from a finished upload on disk, copied in parts
@@ -1025,9 +1088,7 @@ impl Node {
         if size > self.inner.cfg.max_backup_bytes {
             return Err(NodeError::TooLarge);
         }
-        let (owner, info) = self.next_backup(identity, size).await?;
-        let path = self.backup_path(&owner, info.updated_at);
-        let tmp = path.with_extension(format!("tmp-{}", uuid::Uuid::new_v4()));
+        let tmp = self.backup_tmp_path();
         let copied = async {
             let mut w = SealedWriter::create(self.vault(), tmp.clone()).await?;
             let mut f = tokio::fs::File::open(src).await?;
@@ -1040,15 +1101,36 @@ impl Node {
                 w.write(&buf[..n]).await?;
             }
             w.finish().await?;
-            tokio::fs::rename(&tmp, &path).await?;
             Ok::<_, NodeError>(())
         }
         .await;
-        if copied.is_err() {
+        if let Err(e) = copied {
             remove_if_exists(&tmp).await?;
+            return Err(e);
         }
-        copied?;
-        self.record_backup(&owner, &info).await
+        self.keep_backup(identity, &tmp, size).await
+    }
+
+    /// Gives a finished backup file its date, its place and its row, as one
+    /// step: two backups of the same owner at once get two dates, never the
+    /// same one (which would overwrite the first's file and fail its row).
+    async fn keep_backup(&self, identity: &str, tmp: &std::path::Path, size: u64) -> Result<BackupInfo> {
+        let kept = async {
+            let _step = self.inner.backup_lock.lock().await;
+            let (owner, info) = self.next_backup(identity, size).await?;
+            let path = self.backup_path(&owner, info.updated_at);
+            tokio::fs::rename(tmp, &path).await?;
+            if let Err(e) = self.record_backup(&owner, &info).await {
+                remove_if_exists(&path).await?;
+                return Err(e);
+            }
+            Ok(info)
+        }
+        .await;
+        if kept.is_err() {
+            remove_if_exists(tmp).await?;
+        }
+        kept
     }
 
     /// The owner's tag and the info for their next backup.
@@ -1063,12 +1145,19 @@ impl Node {
     }
 
     async fn record_backup(&self, owner: &str, info: &BackupInfo) -> Result<BackupInfo> {
-        sqlx::query("INSERT INTO backups (owner, updated_at, size) VALUES (?, ?, ?)")
-            .bind(owner)
-            .bind(info.updated_at)
-            .bind(info.size as i64)
-            .execute(self.db())
-            .await?;
+        // Only while the owner is still here: not after they moved to a new key.
+        let stored = sqlx::query(
+            "INSERT INTO backups (owner, updated_at, size) SELECT ?1, ?2, ?3 WHERE EXISTS (SELECT 1 FROM owners WHERE tag = ?1)",
+        )
+        .bind(owner)
+        .bind(info.updated_at)
+        .bind(info.size as i64)
+        .execute(self.db())
+        .await?
+        .rows_affected();
+        if stored == 0 {
+            return Err(NodeError::NotPaired);
+        }
         self.prune_backups(owner, self.backups_kept().await?).await?;
         Ok(info.clone())
     }
@@ -1094,6 +1183,7 @@ impl Node {
     /// Applies [`Self::backups_kept`] to every owner's backups, after it
     /// changed.
     pub(crate) async fn prune_all_backups(&self) -> Result<()> {
+        let _step = self.inner.backup_lock.lock().await;
         let keep = self.backups_kept().await?;
         let owners: Vec<String> = sqlx::query_scalar("SELECT DISTINCT owner FROM backups").fetch_all(self.db()).await?;
         for owner in owners {
@@ -1160,9 +1250,20 @@ impl Node {
             .into_iter()
             .map(|r| r.get(0))
             .collect();
+        let mut gone = 0;
         for tag in &expired {
-            remove_if_exists(&self.blob_path(tag)).await?;
-            sqlx::query("DELETE FROM blobs WHERE tag = ?").bind(tag).execute(self.db()).await?;
+            // Not if the file was uploaded again since the list was made.
+            let _step = self.inner.files_lock.lock().await;
+            let deleted = sqlx::query("DELETE FROM blobs WHERE tag = ? AND expires_at <= ?")
+                .bind(tag)
+                .bind(now)
+                .execute(self.db())
+                .await?
+                .rows_affected();
+            if deleted == 1 {
+                remove_if_exists(&self.blob_path(tag)).await?;
+                gone += 1;
+            }
         }
         self.sweep_changes(now).await?;
         self.sweep_uploads(now).await?;
@@ -1172,7 +1273,7 @@ impl Node {
             .await?;
         Ok(Swept {
             mail,
-            blobs: expired.len() as u64,
+            blobs: gone,
         })
     }
 }
@@ -1265,6 +1366,20 @@ impl BlobWriter {
         if self.hasher.finalize().to_hex().as_str() != self.hash {
             remove_if_exists(&tmp).await?;
             return Err(NodeError::HashMismatch);
+        }
+        // The quota is checked again with the file's place in it, as one
+        // step with keeping it: files uploaded at once each saw the same
+        // free space when they started.
+        let _step = self.node.inner.files_lock.lock().await;
+        let others: i64 = sqlx::query("SELECT COALESCE(SUM(size), 0) FROM blobs WHERE owner = ? AND tag != ?")
+            .bind(&self.owner)
+            .bind(&self.tag)
+            .fetch_one(self.node.db())
+            .await?
+            .get(0);
+        if others as u64 + self.size > self.node.inner.cfg.max_file_bytes_per_owner {
+            remove_if_exists(&tmp).await?;
+            return Err(NodeError::Full);
         }
         tokio::fs::rename(&tmp, &self.final_path).await?;
         let now = now_ms();
