@@ -27,6 +27,28 @@ services:
       - selfchat-key:/etc/selfchat # storage and backup keys: back these up
       - selfchat-backups:/var/lib/selfchat-backups
 
+  # Optional, and only for phones that use Apple's or Google's push
+  # service: a push relay of your own. Phones with a UnifiedPush app, and
+  # Android's background connection, need nothing here. It sees only a
+  # phone's push token, never a message. Uncomment, and give it the
+  # credentials from Apple and/or Google (README > Push relay).
+  #
+  # push-relay:
+  #   image: ghcr.io/selfchat/server:latest
+  #   container_name: selfchat-push-relay
+  #   restart: unless-stopped
+  #   entrypoint: ["selfchat-push-relay"]
+  #   command: []
+  #   ports:
+  #     - "7490:7490"
+  #   environment:
+  #     SELFCHAT_PUSH_FCM_CREDENTIALS: /etc/selfchat-push/fcm.json
+  #     SELFCHAT_PUSH_APNS_KEY: /etc/selfchat-push/apns.p8
+  #     SELFCHAT_PUSH_APNS_KEY_ID: ${SELFCHAT_PUSH_APNS_KEY_ID:-}
+  #     SELFCHAT_PUSH_APNS_TEAM_ID: ${SELFCHAT_PUSH_APNS_TEAM_ID:-}
+  #   volumes:
+  #     - ./push:/etc/selfchat-push:ro
+
 volumes:
   selfchat-data:
   selfchat-key:

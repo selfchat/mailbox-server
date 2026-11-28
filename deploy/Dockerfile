@@ -11,7 +11,7 @@ COPY . .
 ENV CARGO_NET_GIT_FETCH_WITH_CLI=true
 # GitHub's published SSH host key, and https rewritten to SSH for selfchat/proto.
 RUN mkdir -p -m 0700 /root/.ssh  && echo 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' > /root/.ssh/known_hosts  && git config --global url."git@github.com:selfchat/proto".insteadOf "https://github.com/selfchat/proto"
-RUN --mount=type=ssh cargo build --release -p selfchat-server --locked
+RUN --mount=type=ssh cargo build --release -p selfchat-server -p selfchat-push-relay --locked
 
 FROM debian:bookworm-slim
 RUN apt-get update \
@@ -19,6 +19,9 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --system --home /var/lib/selfchat --create-home selfchat  && install -d -m 0700 -o selfchat -g selfchat /etc/selfchat /var/lib/selfchat-backups
 COPY --from=build /src/target/release/selfchat-server /usr/local/bin/selfchat-server
+# The push relay, for anyone running their own (see the compose file). Not
+# started unless asked for.
+COPY --from=build /src/target/release/selfchat-push-relay /usr/local/bin/selfchat-push-relay
 # The built-in relay listens on ports 80 and 443, which a user other than
 # root may only open with this capability.
 RUN setcap cap_net_bind_service=+ep /usr/local/bin/selfchat-server
