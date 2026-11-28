@@ -244,6 +244,8 @@ mod tests {
         let mut cfg = NodeConfig::new(dir.path());
         cfg.wake_gap_ms = gap;
         cfg.wake_allow_private = private;
+        // Some tests pair two people.
+        cfg.more_owners = true;
         (Node::open(cfg).await.unwrap(), dir)
     }
 

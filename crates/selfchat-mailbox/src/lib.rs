@@ -61,6 +61,9 @@ pub enum NodeError {
     UnknownRecipient,
     #[error("That pairing link is wrong or has expired. Make a new one with `selfchat-server pair`.")]
     BadPairingCode,
+    /// Someone else already owns this mailbox server.
+    #[error("This mailbox server is someone else's. Ask them to hold your messages for you instead, or set up your own.")]
+    OwnedBySomeoneElse,
     #[error("This mailbox is full for this person. Messages arrive again once space frees up.")]
     Full,
     #[error("This file is larger than this mailbox allows.")]
@@ -165,6 +168,11 @@ pub struct NodeConfig {
     /// both (KLIPY and GIPHY). Off when empty.
     #[cfg(feature = "gifs")]
     pub gifs: Vec<GifService>,
+    /// Let people other than the first owner pair too. Off: a mailbox
+    /// server is one person's, and friends get room on it through "Hold
+    /// messages for my friends" instead. Owners from before it was off
+    /// keep working either way.
+    pub more_owners: bool,
 }
 
 impl NodeConfig {
@@ -172,6 +180,7 @@ impl NodeConfig {
         Self {
             data_dir: data_dir.into(),
             storage_key: None,
+            more_owners: false,
             mail_ttl_ms: 30 * DAY_MS,
             max_blob_bytes: 2 * 1024 * 1024 * 1024,
             max_mail_bytes_per_owner: 512 * 1024 * 1024,
@@ -487,6 +496,15 @@ impl Node {
         .await?;
         if used.rows_affected() != 1 {
             return Err(NodeError::BadPairingCode);
+        }
+        // One person's server: another of the owner's devices may pair, a
+        // second person may not (unless the server allows more owners).
+        if !self.inner.cfg.more_owners {
+            let tag = self.owner_tag(&cert.identity);
+            let other = sqlx::query("SELECT 1 FROM owners WHERE tag != ? LIMIT 1").bind(&tag).fetch_optional(&mut *tx).await?;
+            if other.is_some() {
+                return Err(NodeError::OwnedBySomeoneElse);
+            }
         }
         sqlx::query("INSERT OR IGNORE INTO owners (tag, identity, added_at) VALUES (?, ?, ?)")
             .bind(self.owner_tag(&cert.identity))

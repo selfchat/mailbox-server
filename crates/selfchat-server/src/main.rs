@@ -47,6 +47,12 @@ struct Cli {
     #[arg(long, global = true, env = "SELFCHAT_STORAGE_KEY_FILE", default_value = default_key_file())]
     storage_key_file: PathBuf,
 
+    /// Let more than one person pair with this server. Off by default: a
+    /// mailbox server is one person's, and friends get room on it through
+    /// "Hold messages for my friends". People already paired keep working.
+    #[arg(long, global = true, env = "SELFCHAT_MORE_OWNERS", value_parser = clap::builder::FalseyValueParser::new())]
+    more_owners: bool,
+
     /// Settings file (TOML). Read if it's there; see docs/mailbox-server.md.
     #[arg(long, global = true, env = "SELFCHAT_CONFIG")]
     config: Option<PathBuf>,
@@ -433,6 +439,7 @@ async fn open_node(cli: &Cli, run: Option<&RunArgs>) -> Result<Node> {
     let data_dir = &cli.data_dir;
     let mut cfg = NodeConfig::new(data_dir);
     cfg.storage_key = Some(storage_key(cli)?);
+    cfg.more_owners = cli.more_owners;
     if let Some(run) = run {
         cfg.max_blob_bytes = run.max_file_mb * 1024 * 1024;
         let key = |k: &Option<String>| k.as_deref().map(str::trim).filter(|k| !k.is_empty()).map(str::to_owned);
