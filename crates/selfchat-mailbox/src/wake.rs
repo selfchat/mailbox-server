@@ -9,9 +9,7 @@
 //! Targets are sealed with the storage key, like the other things an owner
 //! keeps here, and never logged.
 
-#[cfg(feature = "wake")]
-use selfchat_proto::push::WakeKind;
-use selfchat_proto::push::WakeTarget;
+use selfchat_proto::push::{WakeKind, WakeTarget};
 use sqlx::Row;
 
 use crate::{now_ms, Node, NodeError, Result};
@@ -29,6 +27,9 @@ enum Sent {
     Gone,
     Failed,
 }
+
+/// The least time between two call wake-ups of one person, in ms.
+const RING_GAP_MS: i64 = 10_000;
 
 impl Node {
     /// Sets or clears where `device` (an id) is woken. `owner` (a tag) may
@@ -84,35 +85,55 @@ impl Node {
 
     /// Mail was stored in `slot`: wake the devices that will collect it, in
     /// the background so the deposit doesn't wait.
-    pub(crate) fn wake_for_slot(&self, slot: &str) {
-        #[cfg(feature = "wake")]
-        {
-            let node = self.clone();
-            let slot = slot.to_owned();
-            tokio::spawn(async move {
-                if let Err(e) = node.wake_slot_owner(&slot, WakeKind::Mail).await {
-                    tracing::warn!("couldn't wake devices: {e}");
-                }
-            });
-        }
-        #[cfg(not(feature = "wake"))]
-        let _ = slot;
+    pub(crate) fn wake_for_slot(&self, slot: &str, kind: WakeKind) {
+        let node = self.clone();
+        let slot = slot.to_owned();
+        tokio::spawn(async move {
+            match node.slot_owner(&slot).await {
+                Ok(Some(owner)) => node.wake_owner(&owner, kind).await,
+                Ok(None) => {}
+                Err(e) => tracing::warn!("couldn't wake devices: {e}"),
+            }
+        });
     }
-
-    // TODO: when calls ring through a mailbox, call
-    // `wake_owner_devices(owner, WakeKind::Call)` from there. Nothing rings
-    // through a mailbox yet, so only mail wakes phones today.
 
     /// The owner of mail in `slot`: the slot itself for an owner's own
     /// mail, or the inbox's owner.
-    #[cfg(feature = "wake")]
-    async fn wake_slot_owner(&self, slot: &str, kind: WakeKind) -> Result<()> {
+    async fn slot_owner(&self, slot: &str) -> Result<Option<String>> {
         let is_owner = sqlx::query("SELECT 1 FROM owners WHERE tag = ?").bind(slot).fetch_optional(self.db()).await?.is_some();
-        let owner = if is_owner { Some(slot.to_owned()) } else { self.inbox_owner(slot).await? };
-        match owner {
-            Some(owner) => self.wake_owner_devices(&owner, kind).await,
-            None => Ok(()),
+        if is_owner {
+            Ok(Some(slot.to_owned()))
+        } else {
+            self.inbox_owner(slot).await
         }
+    }
+
+    /// Wakes `owner`'s (a tag) devices: those listening here at once, and
+    /// those with a wake target through it.
+    pub(crate) async fn wake_owner(&self, owner: &str, mut kind: WakeKind) {
+        // Someone can't keep a phone ringing: a call wake-up at most every
+        // few seconds per person; the rest wake for mail.
+        if kind == WakeKind::Call {
+            let now = now_ms();
+            let mut last = self.inner.last_ring.lock().unwrap_or_else(|p| p.into_inner());
+            if last.get(owner).is_some_and(|t| now - t < RING_GAP_MS) {
+                kind = WakeKind::Mail;
+            } else {
+                last.insert(owner.to_owned(), now);
+            }
+        }
+        // No one listening is fine.
+        let _ = self.inner.listeners.send((owner.to_owned(), kind));
+        #[cfg(feature = "wake")]
+        if let Err(e) = self.wake_owner_devices(owner, kind).await {
+            tracing::warn!("couldn't wake devices: {e}");
+        }
+    }
+
+    /// Wake-ups for `identity`'s devices from now on, for a device that
+    /// listens here ([`selfchat_proto::node::MailboxRequest::Listen`]).
+    pub fn listen(&self, identity: &str) -> Listening {
+        Listening { owner: self.owner_tag(identity), rx: self.inner.listeners.subscribe() }
     }
 
     /// Wakes every device of `owner` (a tag) that has a target. Mail
@@ -183,6 +204,28 @@ impl Node {
             (WakeTarget::Relay { .. }, 410) => Sent::Gone,
             (WakeTarget::UnifiedPush { .. }, 404 | 410) => Sent::Gone,
             _ => Sent::Failed,
+        }
+    }
+}
+
+/// Wake-ups for one owner's devices, from [`Node::listen`].
+pub struct Listening {
+    owner: String,
+    rx: tokio::sync::broadcast::Receiver<(String, WakeKind)>,
+}
+
+impl Listening {
+    /// The next wake-up. Missed ones (too many at once) come back as one
+    /// mail wake-up: collecting once picks them all up.
+    pub async fn next(&mut self) -> Option<WakeKind> {
+        use tokio::sync::broadcast::error::RecvError;
+        loop {
+            match self.rx.recv().await {
+                Ok((owner, kind)) if owner == self.owner => return Some(kind),
+                Ok(_) => {}
+                Err(RecvError::Lagged(_)) => return Some(WakeKind::Mail),
+                Err(RecvError::Closed) => return None,
+            }
         }
     }
 }
