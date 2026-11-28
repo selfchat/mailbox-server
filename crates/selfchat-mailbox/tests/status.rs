@@ -53,3 +53,13 @@ async fn status_counts_and_unpair_blocks_a_lost_device() {
     node.pair(&node.new_pairing_code().await.unwrap(), &tablet).await.unwrap();
     node.authorize(&tablet).await.unwrap();
 }
+
+/// A server whose config file sets limits says so, for the app to show.
+#[tokio::test]
+async fn limits_from_the_config_file_are_announced() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = selfchat_mailbox::Node::open(selfchat_mailbox::NodeConfig::new(dir.path())).await.unwrap();
+    assert!(!node.features().iter().any(|f| f == selfchat_mailbox::FEATURE_LIMITS_FROM_CONFIG));
+    node.set_limits_from_config(true);
+    assert!(node.features().iter().any(|f| f == selfchat_mailbox::FEATURE_LIMITS_FROM_CONFIG));
+}

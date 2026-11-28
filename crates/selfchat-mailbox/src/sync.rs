@@ -206,7 +206,11 @@ impl Node {
         }
         // The same limits as mail left here directly; over them, it's skipped.
         match self.store_mail(envelope, id, received_at, true).await {
-            Ok(_) | Err(NodeError::Full | NodeError::NotHeld | NodeError::UnknownRecipient) => Ok(()),
+            Ok(slot) => {
+                self.wake_for_slot(&slot, selfchat_proto::push::WakeKind::Mail);
+                Ok(())
+            }
+            Err(NodeError::Full | NodeError::NotHeld | NodeError::UnknownRecipient) => Ok(()),
             Err(e) => Err(e),
         }
     }

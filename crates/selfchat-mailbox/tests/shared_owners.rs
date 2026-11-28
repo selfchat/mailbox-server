@@ -36,6 +36,8 @@ async fn setup() -> (tempfile::TempDir, Node, Owner, Owner, String) {
     let dir = tempfile::tempdir().unwrap();
     let mut cfg = NodeConfig::new(dir.path());
     cfg.storage_key = Some(StorageKey::generate());
+    // Sharing is something the server's admin turns on.
+    cfg.more_owners = true;
     let node = Node::open(cfg).await.unwrap();
     let alice = Owner::pair(&node).await;
     // Owners are ordered by when they paired.
@@ -164,4 +166,25 @@ async fn a_sibling_gets_only_the_first_owners_mail() {
             assert!(settings.inboxes.is_empty(), "Bob's inbox for Dave isn't copied");
         }
     }
+}
+
+/// Without the admin turning sharing on, a server is one person's: their
+/// other devices pair, someone else is told to ask for room instead.
+#[tokio::test]
+async fn a_second_person_cant_pair_unless_the_server_allows_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = NodeConfig::new(dir.path());
+    cfg.storage_key = Some(StorageKey::generate());
+    let node = Node::open(cfg).await.unwrap();
+    let alice = Owner::pair(&node).await;
+
+    // Alice's next device pairs with a code as usual.
+    let laptop = alice.words.identity().certify(&DeviceKey::generate(), now_ms());
+    node.pair(&node.new_pairing_code().await.unwrap(), &laptop).await.unwrap();
+
+    // Bob can't, even with a good code.
+    let bob = RecoveryWords::generate().identity().certify(&DeviceKey::generate(), now_ms());
+    let err = node.pair(&node.new_pairing_code().await.unwrap(), &bob).await.unwrap_err();
+    assert!(matches!(err, NodeError::OwnedBySomeoneElse), "{err:?}");
+    assert!(node.status(&bob).await.is_err());
 }

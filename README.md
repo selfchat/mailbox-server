@@ -26,7 +26,7 @@ Everyday messaging are done (v0.11.0); calls come next, in Phase 4.
 | Encrypted storage, nothing identifying in logs, abuse limits, `status` and `forget` | Done (v0.11.0) |
 | Copies between a person's mailbox servers, replace a lost one | Done (v0.11.0) |
 | Scheduled backups to OpenDAL destinations (S3, SFTP, WebDAV…) | Done (v0.11.0) |
-| Push relay | Phase 6: Mobile |
+| Waking phones when mail arrives (mailbox server `wake` feature, push relay for Apple and Google) | Done |
 | Mirrors | Resilience |
 
 ## Layout
@@ -35,8 +35,8 @@ Everyday messaging are done (v0.11.0); calls come next, in Phase 4.
 crates/
   selfchat-mailbox/     Mailbox engine and its HTTP API (also embedded by the app)
   selfchat-server/      The binary: CLI, modes, HTTP
-  selfchat-push-relay/  Content-free push relay for Apple and Google (Phase 6: Mobile)
-migrations/sqlite|postgres
+  selfchat-push-relay/  Content-free push relay for Apple and Google
+migrations/sqlite
 deploy/                 Dockerfile, docker-compose.yml, install.sh, systemd unit
 docs/                   Self-hosting guides, pulled into the docs site
 ```
@@ -50,6 +50,31 @@ cargo run -p selfchat-server -- --data-dir ./data pair --public-url http://<this
 
 See [docs/mailbox-server.md](docs/mailbox-server.md) for installing a mailbox
 server.
+
+## Push relay
+
+`selfchat-push-relay` wakes phones for mailbox servers. A mailbox server posts
+`POST /v1/wake` with a device token and a kind (`mail` or `call`); the relay
+sends the push to Google (Android) or Apple (iPhone). It never sees messages,
+senders or chats. Set what you have; a platform without credentials answers
+503.
+
+| Variable | What it is |
+| --- | --- |
+| `SELFCHAT_PUSH_LISTEN` | Address to listen on. Default `0.0.0.0:7490`. |
+| `SELFCHAT_PUSH_FCM_CREDENTIALS` | Path to a Google service-account JSON file (Android). |
+| `SELFCHAT_PUSH_APNS_KEY` | Path to the Apple `.p8` key (iPhone). |
+| `SELFCHAT_PUSH_APNS_KEY_ID` | The key's id. Needed with the key. |
+| `SELFCHAT_PUSH_APNS_TEAM_ID` | Your Apple team id. Needed with the key. |
+| `SELFCHAT_PUSH_APNS_TOPIC` | The app's bundle id. Default `app.selfchat`. |
+
+`SELFCHAT_PUSH_FCM_URL`, `SELFCHAT_PUSH_APNS_URL` and
+`SELFCHAT_PUSH_APNS_SANDBOX_URL` change where pushes go, for tests. Keep the
+key files out of the repository and readable by the relay's user only. A
+wake-up is limited to one mail push per device token every 5 seconds, a burst
+of 5 call pushes per 30 seconds, and 500 a second overall. When Apple or
+Google says a token is no longer valid the relay answers `410`, and the
+mailbox server forgets that device's wake target.
 
 ## API
 

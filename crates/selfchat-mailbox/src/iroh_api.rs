@@ -297,16 +297,41 @@ async fn read_frame(recv: &mut RecvStream) -> Option<Vec<u8>> {
 async fn serve(conn: Connection, node: Arc<Node>) {
     let remote = id_string(&conn.remote_id());
     let streams = Arc::new(tokio::sync::Semaphore::new(MAX_STREAMS_PER_CONNECTION));
-    while let Ok(Ok((mut send, mut recv))) = tokio::time::timeout(IDLE_TIMEOUT, conn.accept_bi()).await {
+    // Streams held open by `Listen`: while there's one, a quiet connection
+    // is the point, not idle.
+    let listening = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    loop {
+        let (mut send, mut recv) = match tokio::time::timeout(IDLE_TIMEOUT, conn.accept_bi()).await {
+            Ok(Ok(s)) => s,
+            Err(_) if listening.load(std::sync::atomic::Ordering::SeqCst) > 0 => continue,
+            _ => break,
+        };
         // A request waits here while the connection has too many going.
         let Ok(permit) = streams.clone().acquire_owned().await else { break };
         let node = node.clone();
         let remote = remote.clone();
+        let listening = listening.clone();
         tokio::spawn(async move {
-            let _permit = permit;
             let request = tokio::time::timeout(REQUEST_TIMEOUT, read_frame(&mut recv)).await.ok().flatten();
             let response = match request.and_then(|b| decode_frame_body::<MailboxRequest>(&b).ok()) {
-                Some(req) => handle(&node, &remote, req).await,
+                Some(MailboxRequest::Listen { cert }) => {
+                    // Held for as long as the device listens; it doesn't
+                    // count against the connection's requests.
+                    drop(permit);
+                    match start_listening(&node, &remote, &cert).await {
+                        Ok(rx) => {
+                            listening.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                            send_wakes(send, rx).await;
+                            listening.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+                            return;
+                        }
+                        Err(e) => error_response(e),
+                    }
+                }
+                Some(req) => {
+                    let _permit = permit;
+                    handle(&node, &remote, req).await
+                }
                 None => MailboxResponse::Error { message: "Couldn't read that request.".into(), retry: false, code: None },
             };
             if let Ok(frame) = encode_frame(&response) {
@@ -315,6 +340,33 @@ async fn serve(conn: Connection, node: Arc<Node>) {
             }
         });
     }
+}
+
+async fn start_listening(node: &Node, remote: &str, cert: &DeviceCert) -> Result<crate::wake::Listening, NodeError> {
+    check_cert(cert, remote)?;
+    let identity = node.authorize(cert).await?;
+    Ok(node.listen(&identity))
+}
+
+/// Answers `Listen` with `Ok`, then a `Wake` frame per wake-up, until the
+/// device stops listening (or goes away).
+async fn send_wakes(mut send: iroh::endpoint::SendStream, mut rx: crate::wake::Listening) {
+    let Ok(ok) = encode_frame(&MailboxResponse::Ok) else { return };
+    if send.write_all(&ok).await.is_err() {
+        return;
+    }
+    loop {
+        let kind = tokio::select! {
+            k = rx.next() => k,
+            _ = send.stopped() => None,
+        };
+        let Some(kind) = kind else { break };
+        let Ok(frame) = encode_frame(&MailboxResponse::Wake { kind }) else { break };
+        if send.write_all(&frame).await.is_err() {
+            break;
+        }
+    }
+    let _ = send.finish();
 }
 
 /// The certificate must verify and name the device that connected.
@@ -345,9 +397,13 @@ pub async fn handle(node: &Node, remote: &str, req: MailboxRequest) -> MailboxRe
                 node.key_change(&change).await?;
                 MailboxResponse::Ok
             }
-            MailboxRequest::Deposit { envelope } => {
+            MailboxRequest::Deposit { envelope, ring } => {
                 node.allow(Action::Deposit, remote)?;
-                node.deposit_from(&envelope, Some(remote)).await?;
+                if ring {
+                    node.ring_from(&envelope, Some(remote)).await?;
+                } else {
+                    node.deposit_from(&envelope, Some(remote)).await?;
+                }
                 MailboxResponse::Ok
             }
             MailboxRequest::Fetch { cert, limit } => {
@@ -459,6 +515,8 @@ pub async fn handle(node: &Node, remote: &str, req: MailboxRequest) -> MailboxRe
                 let (data, total) = node.gif_part_for(&key, &id, preview, offset, node::PART_BYTES).await?;
                 MailboxResponse::Part { data: selfchat_proto::dm::encode_bytes(&data), total, updated_at: None }
             }
+            // Only on a stream of its own, which `serve` holds open.
+            MailboxRequest::Listen { .. } => return Err(NodeError::Unsupported),
             MailboxRequest::SyncBackup { identity, at, offset } => {
                 let (data, info) = node.sync_backup_part(remote, &identity, at, offset, node::PART_BYTES).await?;
                 MailboxResponse::Part {
@@ -470,13 +528,15 @@ pub async fn handle(node: &Node, remote: &str, req: MailboxRequest) -> MailboxRe
         })
     }
     .await;
-    result.unwrap_or_else(|e| {
-        let retry = matches!(e, NodeError::Db(_) | NodeError::Io(_) | NodeError::Full);
-        if retry {
-            tracing::warn!(error = %e, "mailbox request failed");
-        }
-        MailboxResponse::Error { message: e.to_string(), retry, code: e.code() }
-    })
+    result.unwrap_or_else(error_response)
+}
+
+fn error_response(e: NodeError) -> MailboxResponse {
+    let retry = matches!(e, NodeError::Db(_) | NodeError::Io(_) | NodeError::Full);
+    if retry {
+        tracing::warn!(error = %e, "mailbox request failed");
+    }
+    MailboxResponse::Error { message: e.to_string(), retry, code: e.code() }
 }
 
 /// A part's bytes, at most [`node::PART_BYTES`].
