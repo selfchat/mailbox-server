@@ -43,6 +43,7 @@ impl Node {
 
     pub(crate) async fn set_siblings(&self, nodes: &[String]) -> Result<()> {
         let me = self.node_id().await?;
+        let _step = self.inner.settings_lock.lock().await;
         let mut s = self.stored_settings().await?.unwrap_or_default();
         let mut list: Vec<String> = nodes.iter().filter(|n| **n != me).cloned().collect();
         list.dedup();
@@ -203,23 +204,15 @@ impl Node {
         if !ours || have {
             return Ok(());
         }
-        let json = serde_json::to_string(envelope).expect("envelope serializes");
         // The same limits as mail left here directly; over them, it's skipped.
-        let slot = match self.slot_with_room(envelope, json.len() as u64).await {
-            Ok(slot) => slot,
-            Err(NodeError::Full | NodeError::NotHeld | NodeError::UnknownRecipient) => return Ok(()),
-            Err(e) => return Err(e),
-        };
-        sqlx::query("INSERT OR IGNORE INTO mail (id, slot, envelope, size, received_at) VALUES (?, ?, ?, ?, ?)")
-            .bind(id)
-            .bind(&slot)
-            .bind(self.vault().seal_str(&json))
-            .bind(json.len() as i64)
-            .bind(received_at)
-            .execute(self.db())
-            .await?;
-        self.wake_for_slot(&slot, selfchat_proto::push::WakeKind::Mail);
-        Ok(())
+        match self.store_mail(envelope, id, received_at, true).await {
+            Ok(slot) => {
+                self.wake_for_slot(&slot, selfchat_proto::push::WakeKind::Mail);
+                Ok(())
+            }
+            Err(NodeError::Full | NodeError::NotHeld | NodeError::UnknownRecipient) => Ok(()),
+            Err(e) => Err(e),
+        }
     }
 
     async fn apply_ack(&self, first: &str, id: &str, device: &str) -> Result<()> {
@@ -252,10 +245,13 @@ impl Node {
     /// A sibling never adds siblings here: only the owner lists them, so
     /// trust doesn't spread to servers nobody here added.
     async fn apply_settings(&self, first: &str, _from: &str, theirs: MailboxSettings) -> Result<()> {
-        let mut mine = self.stored_settings().await?.unwrap_or_default();
-        if mine.limits != theirs.limits {
-            mine.limits = theirs.limits.clone();
-            self.store_settings(&mine).await?;
+        {
+            let _step = self.inner.settings_lock.lock().await;
+            let mut mine = self.stored_settings().await?.unwrap_or_default();
+            if mine.limits != theirs.limits {
+                mine.limits = theirs.limits.clone();
+                self.store_settings(&mine).await?;
+            }
         }
         // Only the first owner's inboxes: other owners' stay as they are.
         let mine = self.inbox_slots_of(first).await?;
@@ -294,6 +290,7 @@ impl Node {
         }
         let owner = self.owner_tag(identity);
         files::write_sealed(self.vault(), &self.backup_path(&owner, info.updated_at), bytes).await?;
+        let _step = self.inner.backup_lock.lock().await;
         sqlx::query("INSERT OR IGNORE INTO backups (owner, updated_at, size) VALUES (?, ?, ?)")
             .bind(&owner)
             .bind(info.updated_at)
