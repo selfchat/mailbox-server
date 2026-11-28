@@ -8,7 +8,6 @@
 //! selfchat-server status              devices, mail waiting, disk
 //! selfchat-server forget <device>     forget a device
 //! selfchat-server backup now|list|test-restore|restore
-//! selfchat-server migrate --to postgres
 //! ```
 //!
 //! Every setting has a default, so `selfchat-server run` is enough to start.
@@ -91,11 +90,6 @@ enum Command {
     /// Who this mailbox holds mail for, limits and keep-for.
     #[command(subcommand)]
     Mailbox(mailbox::MailboxCommand),
-    /// Move a community server to another database.
-    Migrate {
-        #[arg(long, value_enum)]
-        to: Database,
-    },
 }
 
 #[derive(Subcommand)]
@@ -221,16 +215,10 @@ enum RunMode {
     // `personal-node` and `community-server` are the old names, still accepted.
     #[value(alias = "personal-node")]
     Mailbox,
-    /// A community server.
-    #[value(alias = "community-server")]
+    /// Communities run on selfchat-community now; kept so the old value
+    /// says where to go instead of failing to parse.
+    #[value(alias = "community-server", alias = "both", hide = true)]
     Community,
-    /// A mailbox server and a community server.
-    Both,
-}
-
-#[derive(Clone, Copy, ValueEnum)]
-enum Database {
-    Postgres,
 }
 
 fn load_config(cli: &Cli) -> Result<mailbox::ConfigFile> {
@@ -429,9 +417,6 @@ async fn main() -> Result<()> {
             println!("The storage key is in {}. Back it up somewhere safe: without it, this server's data can't be read.", cli.storage_key_file.display());
             Ok(())
         }
-        Command::Migrate { to: Database::Postgres } => {
-            bail!("Moving to PostgreSQL arrives with community servers (Phase 5: Communities). Mailbox servers always use SQLite.")
-        }
     }
 }
 
@@ -452,8 +437,10 @@ async fn open_node(cli: &Cli, run: Option<&RunArgs>) -> Result<Node> {
 
 async fn run(cli: &Cli, args: RunArgs) -> Result<()> {
     let data_dir = cli.data_dir.clone();
-    if !matches!(args.mode, RunMode::Mailbox) {
-        bail!("Community server mode arrives in Phase 5: Communities. Run with --mode mailbox for now.");
+    if matches!(args.mode, RunMode::Community) {
+        bail!(
+            "Communities run on their own program now: selfchat-community (ghcr.io/selfchat/community), beside this mailbox server. Leave out --mode (or SELFCHAT_MODE) here."
+        );
     }
     let node = open_node(cli, Some(&args)).await?;
     let config = load_config(cli)?;
@@ -602,10 +589,10 @@ mod tests {
         for value in ["mailbox", "personal-node"] {
             assert!(matches!(mode(value), Some(RunMode::Mailbox)), "{value}");
         }
-        for value in ["community", "community-server"] {
+        // Old community values still parse, to say where communities went.
+        for value in ["community", "community-server", "both"] {
             assert!(matches!(mode(value), Some(RunMode::Community)), "{value}");
         }
-        assert!(matches!(mode("both"), Some(RunMode::Both)));
         assert!(mode("node").is_none());
         for name in ["forget", "unpair"] {
             let cli = Cli::try_parse_from(["selfchat-server", name, "3fQ9xK"]).unwrap();

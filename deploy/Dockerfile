@@ -22,8 +22,6 @@ COPY --from=build /src/target/release/selfchat-server /usr/local/bin/selfchat-se
 # The built-in relay listens on ports 80 and 443, which a user other than
 # root may only open with this capability.
 RUN setcap cap_net_bind_service=+ep /usr/local/bin/selfchat-server
-# From Phase 5 (Spaces) the image also carries the web client bundle released by the
-# client repo, at a pinned version, under /usr/share/selfchat/web.
 USER selfchat
 ENV SELFCHAT_DATA_DIR=/var/lib/selfchat
 # The storage key is made in /etc/selfchat on first start: keep it on its
