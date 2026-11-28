@@ -195,7 +195,7 @@ Every setting has a default. Flags and environment variables:
 | --- | --- | --- |
 | `--data-dir` | `SELFCHAT_DATA_DIR` | `/var/lib/selfchat` |
 | `--listen` | `SELFCHAT_LISTEN` | `0.0.0.0:7480` |
-| `--mode` | `SELFCHAT_MODE` | `mailbox` (`community` and `both` come with community servers) |
+| `--mode` | `SELFCHAT_MODE` | `mailbox`. The community server is its own program, `selfchat-community` (selfchat/community) |
 | `--max-file-mb` | `SELFCHAT_MAX_FILE_MB` | `2048` |
 | `--public-url` (pair) | `SELFCHAT_PUBLIC_URL` | `http://localhost:7480` |
 | `--config` | `SELFCHAT_CONFIG` | `/etc/selfchat/config.toml` if it's there |

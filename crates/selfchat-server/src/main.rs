@@ -1,14 +1,14 @@
-//! selfchat-server: one binary for mailbox servers and community servers.
+//! selfchat-server: the mailbox server. The community server is its own
+//! program, selfchat-community, from selfchat/community.
 //!
 //! ```text
-//! selfchat-server run                 start (a mailbox server for now)
+//! selfchat-server run                 start the mailbox server
 //! selfchat-server pair                show a pairing link and QR code for the app
 //! selfchat-server init-key            make the storage key file
 //! selfchat-server mailbox show        who this mailbox holds mail for
 //! selfchat-server status              devices, mail waiting, disk
 //! selfchat-server forget <device>     forget a device
 //! selfchat-server backup now|list|test-restore|restore
-//! selfchat-server migrate --to postgres
 //! ```
 //!
 //! Every setting has a default, so `selfchat-server run` is enough to start.
@@ -31,7 +31,7 @@ use selfchat_proto::setup::SetupToken;
 use tower_http::trace::TraceLayer;
 
 #[derive(Parser)]
-#[command(version, about = "selfchat mailbox server and community server")]
+#[command(version, about = "selfchat mailbox server")]
 struct Cli {
     /// Where the server keeps its data.
     #[arg(long, global = true, env = "SELFCHAT_DATA_DIR", default_value = default_data_dir())]
@@ -85,11 +85,6 @@ enum Command {
     /// Who this mailbox holds mail for, limits and keep-for.
     #[command(subcommand)]
     Mailbox(mailbox::MailboxCommand),
-    /// Move a community server to another database.
-    Migrate {
-        #[arg(long, value_enum)]
-        to: Database,
-    },
 }
 
 #[derive(Subcommand)]
@@ -215,16 +210,12 @@ enum RunMode {
     // `personal-node` and `community-server` are the old names, still accepted.
     #[value(alias = "personal-node")]
     Mailbox,
-    /// A community server.
-    #[value(alias = "community-server")]
+    /// Still accepted, to say the community server is selfchat-community now.
+    #[value(alias = "community-server", hide = true)]
     Community,
-    /// A mailbox server and a community server.
+    /// Still accepted, as above.
+    #[value(hide = true)]
     Both,
-}
-
-#[derive(Clone, Copy, ValueEnum)]
-enum Database {
-    Postgres,
 }
 
 fn load_config(cli: &Cli) -> Result<mailbox::ConfigFile> {
@@ -423,9 +414,6 @@ async fn main() -> Result<()> {
             println!("The storage key is in {}. Back it up somewhere safe: without it, this server's data can't be read.", cli.storage_key_file.display());
             Ok(())
         }
-        Command::Migrate { to: Database::Postgres } => {
-            bail!("Moving to PostgreSQL arrives with community servers (Phase 5: Communities). Mailbox servers always use SQLite.")
-        }
     }
 }
 
@@ -446,7 +434,7 @@ async fn open_node(cli: &Cli, run: Option<&RunArgs>) -> Result<Node> {
 async fn run(cli: &Cli, args: RunArgs) -> Result<()> {
     let data_dir = cli.data_dir.clone();
     if !matches!(args.mode, RunMode::Mailbox) {
-        bail!("Community server mode arrives in Phase 5: Communities. Run with --mode mailbox for now.");
+        bail!("The community server is its own program now: selfchat-community (ghcr.io/selfchat/community, from selfchat/community). Run it beside this mailbox server for both, and use --mode mailbox here.");
     }
     let node = open_node(cli, Some(&args)).await?;
     let config = load_config(cli)?;
