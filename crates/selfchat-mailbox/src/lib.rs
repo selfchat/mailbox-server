@@ -131,6 +131,11 @@ pub const FEATURES: &[&str] = &["mailbox", "blobs", "backup", "inbox", "status",
 /// Said in addition to [`FEATURES`] when the mailbox can wake phones.
 pub const FEATURE_WAKE: &str = "wake";
 
+/// Said when the server's config file sets limits: they're applied again
+/// on every start, over what the app set, so the app shows them as set on
+/// the server.
+pub const FEATURE_LIMITS_FROM_CONFIG: &str = "limits-from-config";
+
 #[derive(Debug, Clone)]
 pub struct NodeConfig {
     pub data_dir: PathBuf,
@@ -231,6 +236,8 @@ struct Inner {
     share_gifs: std::sync::atomic::AtomicBool,
     /// The relay this server runs itself, if any.
     own_relay: std::sync::Mutex<Option<String>>,
+    /// The config file sets some limits, over what the app sets.
+    limits_from_config: std::sync::atomic::AtomicBool,
     /// When each device (tag) was last woken for mail, in ms.
     last_wake: std::sync::Mutex<std::collections::HashMap<String, i64>>,
     /// How far each reader has read each file in parts, from the start.
@@ -273,6 +280,7 @@ impl Node {
                 share_gifs: Default::default(),
                 reads: Default::default(),
                 own_relay: Default::default(),
+                limits_from_config: Default::default(),
                 last_wake: Default::default(),
             }),
         };
@@ -293,12 +301,20 @@ impl Node {
         &self.inner.cfg
     }
 
+    /// The config file set this server's limits ([`FEATURE_LIMITS_FROM_CONFIG`]).
+    pub fn set_limits_from_config(&self, on: bool) {
+        self.inner.limits_from_config.store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
     /// What this mailbox can do: [`FEATURES`], plus `"gifs"` and
     /// `"gifs=klipy"` and/or `"gifs=giphy"` when it's set up with GIF search.
     pub fn features(&self) -> Vec<String> {
         let mut f: Vec<String> = FEATURES.iter().map(|f| f.to_string()).collect();
         if cfg!(feature = "wake") {
             f.push(FEATURE_WAKE.into());
+        }
+        if self.inner.limits_from_config.load(std::sync::atomic::Ordering::Relaxed) {
+            f.push(FEATURE_LIMITS_FROM_CONFIG.into());
         }
         if self.has_gifs() {
             f.push("gifs".into());

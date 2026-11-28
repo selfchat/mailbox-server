@@ -470,6 +470,7 @@ async fn run(cli: &Cli, args: RunArgs) -> Result<()> {
     if let Some(m) = config.mailbox {
         let limits = m.limits(&node.limits().await?);
         node.apply_command(&selfchat_proto::mailbox::OwnerCommand::SetLimits { limits }).await?;
+        node.set_limits_from_config(true);
         tracing::info!("applied the [mailbox] settings from the config file");
     }
 
