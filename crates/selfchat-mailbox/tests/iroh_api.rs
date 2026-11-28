@@ -68,7 +68,7 @@ async fn pair_deposit_fetch_and_key_packages() {
 
     // A friend (anyone) deposits; only the owner's device fetches.
     let env = Envelope::new(&me.identity().id(), b"dm request bytes", now_ms()).unwrap();
-    assert_eq!(stranger.ask(&MailboxRequest::Deposit { envelope: env.clone() }).await, MailboxResponse::Ok);
+    assert_eq!(stranger.ask(&MailboxRequest::Deposit { envelope: env.clone(), ring: false }).await, MailboxResponse::Ok);
     let fetch_as_stranger = MailboxRequest::Fetch { cert: stranger.cert.clone(), limit: 10 };
     assert!(matches!(stranger.ask(&fetch_as_stranger).await, MailboxResponse::Error { .. }));
     let MailboxResponse::Mail { items } = laptop.ask(&MailboxRequest::Fetch { cert: laptop.cert.clone(), limit: 10 }).await else {
@@ -175,7 +175,7 @@ async fn holding_mail_for_a_friend() {
     let bob = RecoveryWords::generate();
     let bob_inbox = InboxKey::derive(&bob.inbox_root(), &node_id);
     let sender = Client::new(&RecoveryWords::generate(), addr.clone()).await;
-    let deposit = MailboxRequest::Deposit { envelope: Envelope::for_inbox(&bob_inbox.id(), b"for bob", now_ms()).unwrap() };
+    let deposit = MailboxRequest::Deposit { envelope: Envelope::for_inbox(&bob_inbox.id(), b"for bob", now_ms()).unwrap(), ring: false };
     let MailboxResponse::Error { code, .. } = sender.ask(&deposit).await else { panic!("not held yet") };
     assert_eq!(code, Some(ErrorCode::NotHeld));
 
@@ -228,7 +228,7 @@ async fn a_listening_phone_hears_when_mail_arrives() {
     let code = node.new_pairing_code().await.unwrap();
     assert!(matches!(phone.ask(&MailboxRequest::Pair { code, cert: phone.cert.clone() }).await, MailboxResponse::Paired { .. }));
     let MailboxResponse::Info { features, .. } = phone.ask(&MailboxRequest::Info).await else { panic!("expected info") };
-    assert!(features.iter().any(|f| f == "listen"));
+    assert!(features.iter().any(|f| f == "listen") && features.iter().any(|f| f == "ring"));
 
     // Someone else can't listen for the owner.
     let stranger = Client::new(&RecoveryWords::generate(), addr.clone()).await;
@@ -244,9 +244,19 @@ async fn a_listening_phone_hears_when_mail_arrives() {
     let other = RecoveryWords::generate();
     let quiet = tokio::time::timeout(Duration::from_millis(300), next_frame(&mut recv)).await;
     assert!(quiet.is_err(), "nothing to say yet");
-    let _ = stranger.ask(&MailboxRequest::Deposit { envelope: Envelope::new(&other.identity().id(), b"x", now_ms()).unwrap() }).await;
+    let _ = stranger.ask(&MailboxRequest::Deposit { envelope: Envelope::new(&other.identity().id(), b"x", now_ms()).unwrap(), ring: false }).await;
     let env = Envelope::new(&me.identity().id(), b"dm request bytes", now_ms()).unwrap();
-    assert_eq!(stranger.ask(&MailboxRequest::Deposit { envelope: env }).await, MailboxResponse::Ok);
+    assert_eq!(stranger.ask(&MailboxRequest::Deposit { envelope: env, ring: false }).await, MailboxResponse::Ok);
+    let woke = tokio::time::timeout(Duration::from_secs(5), next_frame(&mut recv)).await.unwrap();
+    assert_eq!(woke, Some(MailboxResponse::Wake { kind: WakeKind::Mail }));
+
+    // A call that couldn't reach the phone wakes it to ring, once in a
+    // while: a second ring straight after only wakes it for mail.
+    let call = Envelope::new(&me.identity().id(), b"ring", now_ms()).unwrap();
+    assert_eq!(stranger.ask(&MailboxRequest::Deposit { envelope: call.clone(), ring: true }).await, MailboxResponse::Ok);
+    let woke = tokio::time::timeout(Duration::from_secs(5), next_frame(&mut recv)).await.unwrap();
+    assert_eq!(woke, Some(MailboxResponse::Wake { kind: WakeKind::Call }));
+    assert_eq!(stranger.ask(&MailboxRequest::Deposit { envelope: call, ring: true }).await, MailboxResponse::Ok);
     let woke = tokio::time::timeout(Duration::from_secs(5), next_frame(&mut recv)).await.unwrap();
     assert_eq!(woke, Some(MailboxResponse::Wake { kind: WakeKind::Mail }));
 
@@ -255,7 +265,7 @@ async fn a_listening_phone_hears_when_mail_arrives() {
     send2.write_all(&encode_frame(&MailboxRequest::Fetch { cert: phone.cert.clone(), limit: 10 }).unwrap()).await.unwrap();
     send2.finish().unwrap();
     let buf = recv2.read_to_end(MAX_FRAME + 4).await.unwrap();
-    assert!(matches!(decode_frame_body(&buf[4..]).unwrap(), MailboxResponse::Mail { items } if items.len() == 1));
+    assert!(matches!(decode_frame_body(&buf[4..]).unwrap(), MailboxResponse::Mail { items } if items.len() == 3));
 
     endpoint.shutdown().await;
 }

@@ -28,6 +28,9 @@ enum Sent {
     Failed,
 }
 
+/// The least time between two call wake-ups of one person, in ms.
+const RING_GAP_MS: i64 = 10_000;
+
 impl Node {
     /// Sets or clears where `device` (an id) is woken. `owner` (a tag) may
     /// set it only for their own devices; None (the server's CLI) for any.
@@ -82,12 +85,12 @@ impl Node {
 
     /// Mail was stored in `slot`: wake the devices that will collect it, in
     /// the background so the deposit doesn't wait.
-    pub(crate) fn wake_for_slot(&self, slot: &str) {
+    pub(crate) fn wake_for_slot(&self, slot: &str, kind: WakeKind) {
         let node = self.clone();
         let slot = slot.to_owned();
         tokio::spawn(async move {
             match node.slot_owner(&slot).await {
-                Ok(Some(owner)) => node.wake_owner(&owner, WakeKind::Mail).await,
+                Ok(Some(owner)) => node.wake_owner(&owner, kind).await,
                 Ok(None) => {}
                 Err(e) => tracing::warn!("couldn't wake devices: {e}"),
             }
@@ -107,7 +110,18 @@ impl Node {
 
     /// Wakes `owner`'s (a tag) devices: those listening here at once, and
     /// those with a wake target through it.
-    pub(crate) async fn wake_owner(&self, owner: &str, kind: WakeKind) {
+    pub(crate) async fn wake_owner(&self, owner: &str, mut kind: WakeKind) {
+        // Someone can't keep a phone ringing: a call wake-up at most every
+        // few seconds per person; the rest wake for mail.
+        if kind == WakeKind::Call {
+            let now = now_ms();
+            let mut last = self.inner.last_ring.lock().unwrap_or_else(|p| p.into_inner());
+            if last.get(owner).is_some_and(|t| now - t < RING_GAP_MS) {
+                kind = WakeKind::Mail;
+            } else {
+                last.insert(owner.to_owned(), now);
+            }
+        }
         // No one listening is fine.
         let _ = self.inner.listeners.send((owner.to_owned(), kind));
         #[cfg(feature = "wake")]

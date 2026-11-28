@@ -397,9 +397,13 @@ pub async fn handle(node: &Node, remote: &str, req: MailboxRequest) -> MailboxRe
                 node.key_change(&change).await?;
                 MailboxResponse::Ok
             }
-            MailboxRequest::Deposit { envelope } => {
+            MailboxRequest::Deposit { envelope, ring } => {
                 node.allow(Action::Deposit, remote)?;
-                node.deposit_from(&envelope, Some(remote)).await?;
+                if ring {
+                    node.ring_from(&envelope, Some(remote)).await?;
+                } else {
+                    node.deposit_from(&envelope, Some(remote)).await?;
+                }
                 MailboxResponse::Ok
             }
             MailboxRequest::Fetch { cert, limit } => {

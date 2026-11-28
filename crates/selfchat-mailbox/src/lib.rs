@@ -135,6 +135,9 @@ pub const FEATURE_WAKE: &str = "wake";
 /// collect ([`selfchat_proto::node::MailboxRequest::Listen`]).
 pub const FEATURE_LISTEN: &str = "listen";
 
+/// A deposit marked `ring` wakes the owner's phones for a call.
+pub const FEATURE_RING: &str = "ring";
+
 /// Said when the server's config file sets limits: they're applied again
 /// on every start, over what the app set, so the app shows them as set on
 /// the server.
@@ -246,6 +249,8 @@ struct Inner {
     last_wake: std::sync::Mutex<std::collections::HashMap<String, i64>>,
     /// Wake-ups for devices listening here: the owner (a tag) and why.
     listeners: tokio::sync::broadcast::Sender<(String, selfchat_proto::push::WakeKind)>,
+    /// When each owner (tag) was last woken for a call, in ms.
+    last_ring: std::sync::Mutex<std::collections::HashMap<String, i64>>,
     /// How far each reader has read each file in parts, from the start.
     reads: std::sync::Mutex<std::collections::HashMap<(String, String), u64>>,
 }
@@ -289,6 +294,7 @@ impl Node {
                 limits_from_config: Default::default(),
                 last_wake: Default::default(),
                 listeners: tokio::sync::broadcast::channel(64).0,
+                last_ring: Default::default(),
             }),
         };
         let share = node.meta(META_SHARE_GIFS).await?.is_some();
@@ -320,6 +326,7 @@ impl Node {
         if cfg!(feature = "iroh") {
             f.push(FEATURE_LISTEN.into());
         }
+        f.push(FEATURE_RING.into());
         if cfg!(feature = "wake") {
             f.push(FEATURE_WAKE.into());
         }
@@ -749,6 +756,20 @@ impl Node {
     /// not say who sent it. Refused before anything is stored if the mailbox
     /// doesn't hold mail for the recipient or there's no room.
     pub async fn deposit(&self, env: &Envelope) -> Result<String> {
+        self.deposit_waking(env, selfchat_proto::push::WakeKind::Mail).await
+    }
+
+    /// [`Node::deposit_from`] for a call that couldn't reach the owner's
+    /// devices: stored the same way, and their phones are woken to ring.
+    pub async fn ring_from(&self, env: &Envelope, device: Option<&str>) -> Result<String> {
+        let only = self.limits().await?.only_from;
+        if !only.is_empty() && !device.is_some_and(|d| only.iter().any(|o| o == d)) {
+            return Err(NodeError::NotAllowed);
+        }
+        self.deposit_waking(env, selfchat_proto::push::WakeKind::Call).await
+    }
+
+    async fn deposit_waking(&self, env: &Envelope, kind: selfchat_proto::push::WakeKind) -> Result<String> {
         let json = serde_json::to_string(env).expect("envelope serializes");
         let slot = self.slot_with_room(env, json.len() as u64).await?;
         let id = uuid::Uuid::new_v4().to_string();
@@ -760,7 +781,7 @@ impl Node {
             .bind(now_ms())
             .execute(self.db())
             .await?;
-        self.wake_for_slot(&slot);
+        self.wake_for_slot(&slot, kind);
         Ok(id)
     }
 
