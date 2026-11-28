@@ -4728,6 +4728,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2ab42ca02749e120097e328d91d415325bdf43b1c72c4c8badf37375fe40a813"
 
 [[package]]
+name = "selfchat-gifs"
+version = "0.1.0"
+source = "git+https://github.com/selfchat/gif-relay?rev=de747d3493dd59830b237879fef6e7e5ed5132d9#de747d3493dd59830b237879fef6e7e5ed5132d9"
+dependencies = [
+ "futures-util",
+ "hex",
+ "rand 0.8.8",
+ "reqwest",
+ "selfchat-proto",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
 name = "selfchat-mailbox"
 version = "0.28.0"
 dependencies = [
@@ -4746,7 +4761,7 @@ dependencies = [
  "iroh-mainline-address-lookup",
  "iroh-mdns-address-lookup",
  "rand 0.8.8",
- "reqwest",
+ "selfchat-gifs",
  "selfchat-proto",
  "serde",
  "serde_json",
