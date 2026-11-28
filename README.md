@@ -36,7 +36,7 @@ crates/
   selfchat-mailbox/     Mailbox engine and its HTTP API (also embedded by the app)
   selfchat-server/      The binary: CLI, modes, HTTP
   selfchat-push-relay/  Content-free push relay for Apple and Google
-migrations/sqlite|postgres
+migrations/sqlite
 deploy/                 Dockerfile, docker-compose.yml, install.sh, systemd unit
 docs/                   Self-hosting guides, pulled into the docs site
 ```

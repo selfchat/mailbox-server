@@ -218,7 +218,7 @@ impl Node {
             .bind(received_at)
             .execute(self.db())
             .await?;
-        self.wake_for_slot(&slot);
+        self.wake_for_slot(&slot, selfchat_proto::push::WakeKind::Mail);
         Ok(())
     }
 

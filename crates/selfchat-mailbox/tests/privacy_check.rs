@@ -136,8 +136,8 @@ async fn only_ciphertext_on_disk_in_logs_and_on_the_wire() {
     // Mail both ways, key packages, a file and a backup.
     let to_alice = Envelope::new(&alice.identity().id(), b"PRIVACY-MARKER-message-for-Alice", now_ms()).unwrap();
     let to_bob = Envelope::for_inbox(&bob_inbox.id(), b"PRIVACY-MARKER-message-for-Bob", now_ms()).unwrap();
-    assert_eq!(bobs_phone.ask(&home_addr, &MailboxRequest::Deposit { envelope: to_alice.clone() }).await, MailboxResponse::Ok);
-    assert_eq!(laptop.ask(&home_addr, &MailboxRequest::Deposit { envelope: to_bob.clone() }).await, MailboxResponse::Ok);
+    assert_eq!(bobs_phone.ask(&home_addr, &MailboxRequest::Deposit { envelope: to_alice.clone(), ring: false }).await, MailboxResponse::Ok);
+    assert_eq!(laptop.ask(&home_addr, &MailboxRequest::Deposit { envelope: to_bob.clone(), ring: false }).await, MailboxResponse::Ok);
     let put = MailboxRequest::PutKeyPackages { cert: laptop.cert.clone(), key_packages: vec!["PRIVACY-MARKER-key-package".into()] };
     assert_eq!(laptop.ask(&home_addr, &put).await, MailboxResponse::Ok);
     let file = b"PRIVACY-MARKER-file ".repeat(500);

@@ -43,7 +43,7 @@ impl From<NodeError> for ApiError {
             NodeError::RateLimited => StatusCode::TOO_MANY_REQUESTS,
             NodeError::NotAllowed => StatusCode::FORBIDDEN,
             NodeError::Auth(_) => StatusCode::UNAUTHORIZED,
-            NodeError::BadPairingCode => StatusCode::FORBIDDEN,
+            NodeError::BadPairingCode | NodeError::OwnedBySomeoneElse => StatusCode::FORBIDDEN,
             NodeError::Full => StatusCode::INSUFFICIENT_STORAGE,
             NodeError::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             NodeError::Unsupported => StatusCode::NOT_IMPLEMENTED,

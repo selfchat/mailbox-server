@@ -200,5 +200,5 @@ jobs:
           name: selfchat-server-${{ matrix.arch }}-linux
           path: target/${{ matrix.arch }}-unknown-linux-musl/release/selfchat-server
 
-  # PostgreSQL tests come with community servers. Releases (binaries,
-  # the public download and the Docker image) are in release.yml.
+  # Releases (binaries, the public download and the Docker image) are in
+  # release.yml.

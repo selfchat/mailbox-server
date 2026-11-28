@@ -61,6 +61,9 @@ pub enum NodeError {
     UnknownRecipient,
     #[error("That pairing link is wrong or has expired. Make a new one with `selfchat-server pair`.")]
     BadPairingCode,
+    /// Someone else already owns this mailbox server.
+    #[error("This mailbox server is someone else's. Ask them to hold your messages for you instead, or set up your own.")]
+    OwnedBySomeoneElse,
     #[error("This mailbox is full for this person. Messages arrive again once space frees up.")]
     Full,
     #[error("This file is larger than this mailbox allows.")]
@@ -128,6 +131,18 @@ pub const FEATURES: &[&str] = &["mailbox", "blobs", "backup", "inbox", "status",
 /// Said in addition to [`FEATURES`] when the mailbox can wake phones.
 pub const FEATURE_WAKE: &str = "wake";
 
+/// A phone may hold one quiet connection here and be told over it when to
+/// collect ([`selfchat_proto::node::MailboxRequest::Listen`]).
+pub const FEATURE_LISTEN: &str = "listen";
+
+/// A deposit marked `ring` wakes the owner's phones for a call.
+pub const FEATURE_RING: &str = "ring";
+
+/// Said when the server's config file sets limits: they're applied again
+/// on every start, over what the app set, so the app shows them as set on
+/// the server.
+pub const FEATURE_LIMITS_FROM_CONFIG: &str = "limits-from-config";
+
 #[derive(Debug, Clone)]
 pub struct NodeConfig {
     pub data_dir: PathBuf,
@@ -165,6 +180,11 @@ pub struct NodeConfig {
     /// both (KLIPY and GIPHY). Off when empty.
     #[cfg(feature = "gifs")]
     pub gifs: Vec<GifService>,
+    /// Let people other than the first owner pair too. Off: a mailbox
+    /// server is one person's, and friends get room on it through "Hold
+    /// messages for my friends" instead. Owners from before it was off
+    /// keep working either way.
+    pub more_owners: bool,
 }
 
 impl NodeConfig {
@@ -172,6 +192,7 @@ impl NodeConfig {
         Self {
             data_dir: data_dir.into(),
             storage_key: None,
+            more_owners: false,
             mail_ttl_ms: 30 * DAY_MS,
             max_blob_bytes: 2 * 1024 * 1024 * 1024,
             max_mail_bytes_per_owner: 512 * 1024 * 1024,
@@ -222,8 +243,14 @@ struct Inner {
     share_gifs: std::sync::atomic::AtomicBool,
     /// The relay this server runs itself, if any.
     own_relay: std::sync::Mutex<Option<String>>,
+    /// The config file sets some limits, over what the app sets.
+    limits_from_config: std::sync::atomic::AtomicBool,
     /// When each device (tag) was last woken for mail, in ms.
     last_wake: std::sync::Mutex<std::collections::HashMap<String, i64>>,
+    /// Wake-ups for devices listening here: the owner (a tag) and why.
+    listeners: tokio::sync::broadcast::Sender<(String, selfchat_proto::push::WakeKind)>,
+    /// When each owner (tag) was last woken for a call, in ms.
+    last_ring: std::sync::Mutex<std::collections::HashMap<String, i64>>,
     /// How far each reader has read each file in parts, from the start.
     reads: std::sync::Mutex<std::collections::HashMap<(String, String), u64>>,
 }
@@ -264,7 +291,10 @@ impl Node {
                 share_gifs: Default::default(),
                 reads: Default::default(),
                 own_relay: Default::default(),
+                limits_from_config: Default::default(),
                 last_wake: Default::default(),
+                listeners: tokio::sync::broadcast::channel(64).0,
+                last_ring: Default::default(),
             }),
         };
         let share = node.meta(META_SHARE_GIFS).await?.is_some();
@@ -284,12 +314,24 @@ impl Node {
         &self.inner.cfg
     }
 
+    /// The config file set this server's limits ([`FEATURE_LIMITS_FROM_CONFIG`]).
+    pub fn set_limits_from_config(&self, on: bool) {
+        self.inner.limits_from_config.store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
     /// What this mailbox can do: [`FEATURES`], plus `"gifs"` and
     /// `"gifs=klipy"` and/or `"gifs=giphy"` when it's set up with GIF search.
     pub fn features(&self) -> Vec<String> {
         let mut f: Vec<String> = FEATURES.iter().map(|f| f.to_string()).collect();
+        if cfg!(feature = "iroh") {
+            f.push(FEATURE_LISTEN.into());
+        }
+        f.push(FEATURE_RING.into());
         if cfg!(feature = "wake") {
             f.push(FEATURE_WAKE.into());
+        }
+        if self.inner.limits_from_config.load(std::sync::atomic::Ordering::Relaxed) {
+            f.push(FEATURE_LIMITS_FROM_CONFIG.into());
         }
         if self.has_gifs() {
             f.push("gifs".into());
@@ -487,6 +529,15 @@ impl Node {
         .await?;
         if used.rows_affected() != 1 {
             return Err(NodeError::BadPairingCode);
+        }
+        // One person's server: another of the owner's devices may pair, a
+        // second person may not (unless the server allows more owners).
+        if !self.inner.cfg.more_owners {
+            let tag = self.owner_tag(&cert.identity);
+            let other = sqlx::query("SELECT 1 FROM owners WHERE tag != ? LIMIT 1").bind(&tag).fetch_optional(&mut *tx).await?;
+            if other.is_some() {
+                return Err(NodeError::OwnedBySomeoneElse);
+            }
         }
         sqlx::query("INSERT OR IGNORE INTO owners (tag, identity, added_at) VALUES (?, ?, ?)")
             .bind(self.owner_tag(&cert.identity))
@@ -705,6 +756,20 @@ impl Node {
     /// not say who sent it. Refused before anything is stored if the mailbox
     /// doesn't hold mail for the recipient or there's no room.
     pub async fn deposit(&self, env: &Envelope) -> Result<String> {
+        self.deposit_waking(env, selfchat_proto::push::WakeKind::Mail).await
+    }
+
+    /// [`Node::deposit_from`] for a call that couldn't reach the owner's
+    /// devices: stored the same way, and their phones are woken to ring.
+    pub async fn ring_from(&self, env: &Envelope, device: Option<&str>) -> Result<String> {
+        let only = self.limits().await?.only_from;
+        if !only.is_empty() && !device.is_some_and(|d| only.iter().any(|o| o == d)) {
+            return Err(NodeError::NotAllowed);
+        }
+        self.deposit_waking(env, selfchat_proto::push::WakeKind::Call).await
+    }
+
+    async fn deposit_waking(&self, env: &Envelope, kind: selfchat_proto::push::WakeKind) -> Result<String> {
         let json = serde_json::to_string(env).expect("envelope serializes");
         let slot = self.slot_with_room(env, json.len() as u64).await?;
         let id = uuid::Uuid::new_v4().to_string();
@@ -716,7 +781,7 @@ impl Node {
             .bind(now_ms())
             .execute(self.db())
             .await?;
-        self.wake_for_slot(&slot);
+        self.wake_for_slot(&slot, kind);
         Ok(id)
     }
 
