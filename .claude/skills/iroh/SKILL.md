@@ -34,7 +34,7 @@ Every page of https://docs.iroh.computer, saved on 2026-11-19, one file per page
 
 `about/changelog.md` on the site stops at iroh 0.33; for recent changes read https://github.com/n0-computer/iroh/releases. The `*-api.md` pages only point at external API docs.
 
-## How selfchat/server uses iroh
+## How selfchat/mailbox-server uses iroh
 
 - The mailbox server's endpoint is in `crates/selfchat-mailbox/src/iroh_api.rs`: `presets::Minimal`, its own key in `node.key`, iroh's default relays (the current relay is kept in node_meta for `selfchat-server pair`), and address lookup through the Mainline DHT and mDNS (service `selfchat`). It serves the `selfchat/node/1` ALPN.
 - The protocol crate defines every ALPN and record the app relies on: `selfchat-proto` `dm::ALPN` (`selfchat/dm/1`), `node::ALPN` (`selfchat/node/1`), `link::ALPN` (`selfchat/link/1`), `call::ALPN` (`selfchat/call/1`, voice calls), the identity record (`record.rs`, name `_selfchat`), link codes (`link.rs`) and friend codes (`friend_code.rs`).
@@ -42,4 +42,4 @@ Every page of https://docs.iroh.computer, saved on 2026-11-19, one file per page
 
 ## Refresh
 
-`python .claude/skills/iroh/refresh.py` downloads the docs again and rebuilds `references/`. Review the diff, then update the date above. Keep this skill the same in selfchat/app and selfchat/server, except for the section above.
+`python .claude/skills/iroh/refresh.py` downloads the docs again and rebuilds `references/`. Review the diff, then update the date above. Keep this skill the same in selfchat/app and selfchat/mailbox-server, except for the section above.

@@ -10,7 +10,7 @@ small VPS. On Windows or macOS, you can turn on **Settings › Mailbox › Built
 mailbox** in the app instead.
 
 Step-by-step for a Raspberry Pi, a NAS or a VPS: [setup.md](setup.md),
-published with each release in selfchat/server-releases. To try one quickly in
+published with each release in selfchat/mailbox-server-releases. To try one quickly in
 Docker: [docker.md](docker.md).
 
 ## One command
@@ -23,7 +23,7 @@ itself.
 Without the app's command, run the installer on its own:
 
 ```sh
-curl -fsSL https://github.com/selfchat/server-releases/releases/latest/download/install.sh | sh
+curl -fsSL https://github.com/selfchat/mailbox-server-releases/releases/latest/download/install.sh | sh
 ```
 
 It installs `selfchat-server`, starts it with your machine, and shows a

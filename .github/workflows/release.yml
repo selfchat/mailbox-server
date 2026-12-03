@@ -7,7 +7,7 @@ on:
 permissions:
   contents: write
 
-# These jobs hold the deploy key for selfchat/server-releases.
+# These jobs hold the deploy key for selfchat/mailbox-server-releases.
 # They run on GitHub's runners, or the runner the
 # RELEASE_RUNNER variable names. While the repository is private that's
 # the same machine as pull request checks (only collaborators can open
@@ -28,21 +28,21 @@ jobs:
           GH_TOKEN: ${{ github.token }}
 
   # The public download (this repository is private): a server-vX.Y.Z tag
-  # pushed to selfchat/server-releases, whose release workflow builds this
+  # pushed to selfchat/mailbox-server-releases, whose release workflow builds this
   # version on its free runners and publishes the Linux binaries, the
   # installer, the deploy files (docs/setup.md as its notes) and the Docker
   # image ghcr.io/selfchat/server. Pushed with a deploy key that can only
-  # write to selfchat/server-releases (SERVER_RELEASES_DEPLOY_KEY), kept in
+  # write to selfchat/mailbox-server-releases (SERVER_RELEASES_DEPLOY_KEY), kept in
   # the job's temp folder.
   #
   # By hand, when this job can't run: push the same tag to
-  # selfchat/server-releases, or run its "Server release" workflow with it.
+  # selfchat/mailbox-server-releases, or run its "Server release" workflow with it.
   public:
-    name: Publish to selfchat/server-releases
+    name: Publish to selfchat/mailbox-server-releases
     if: github.event_name == 'push'
     runs-on: ${{ fromJSON(vars.RELEASE_RUNNER || '"ubuntu-latest"') }}
     steps:
-      - name: Push the server tag to selfchat/server-releases
+      - name: Push the server tag to selfchat/mailbox-server-releases
         env:
           DEPLOY_KEY: ${{ secrets.SERVER_RELEASES_DEPLOY_KEY }}
         run: |
@@ -56,11 +56,11 @@ jobs:
           # GitHub's published SSH host key, not whatever answers.
           echo 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' > "$RUNNER_TEMP/known_hosts"
           export GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o UserKnownHostsFile=$RUNNER_TEMP/known_hosts -o StrictHostKeyChecking=yes"
-          git clone --depth 1 git@github.com:selfchat/server-releases.git "$RUNNER_TEMP/server-releases"
+          git clone --depth 1 git@github.com:selfchat/mailbox-server-releases.git "$RUNNER_TEMP/server-releases"
           cd "$RUNNER_TEMP/server-releases"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git tag -a "$tag" -m "selfchat-server ${GITHUB_REF_NAME#v}"
           git push origin "$tag"
           rm -f "$key"
-          echo "Publishing $tag: https://github.com/selfchat/server-releases/actions"
+          echo "Publishing $tag: https://github.com/selfchat/mailbox-server-releases/actions"

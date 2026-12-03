@@ -27,7 +27,7 @@ link and its QR code: in the app, open **Settings → Mailbox → Add a mailbox
 server**, choose **Pairing link** and paste it.
 
 ```sh
-curl -fsSL https://github.com/selfchat/server-releases/releases/latest/download/install.sh | sh
+curl -fsSL https://github.com/selfchat/mailbox-server-releases/releases/latest/download/install.sh | sh
 ```
 
 The Docker image takes the same token as `-e SELFCHAT_SETUP=…`.
@@ -61,7 +61,7 @@ Any small Linux VPS works (1 CPU, 512 MB of memory is plenty). Either run
 the same installer as for a Raspberry Pi, or use Docker:
 
 ```sh
-curl -fsSLO https://github.com/selfchat/server-releases/releases/latest/download/docker-compose.yml
+curl -fsSLO https://github.com/selfchat/mailbox-server-releases/releases/latest/download/docker-compose.yml
 docker compose up -d
 docker compose exec selfchat selfchat-server pair
 ```
@@ -81,4 +81,4 @@ other than the server: its keys are what make the data and backups
 readable. To update, run the installer again, or pull the new image.
 
 Downloads for each version, with checksums, are on the
-[releases page](https://github.com/selfchat/server-releases/releases).
+[releases page](https://github.com/selfchat/mailbox-server-releases/releases).
