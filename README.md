@@ -5,7 +5,7 @@ other parts of selfchat each have their own repository:
 
 - [selfchat/client](https://github.com/selfchat/client): the app
 - [selfchat/proto](https://github.com/selfchat/proto): the protocol (`selfchat-proto`) and the API types
-- [selfchat/community](https://github.com/selfchat/community): the community server
+- [selfchat/community-server](https://github.com/selfchat/community-server): the community server
 - [selfchat/gif-relay](https://github.com/selfchat/gif-relay): the GIF relay
 
 ## Status
