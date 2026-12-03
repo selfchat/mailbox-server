@@ -1,7 +1,7 @@
 #!/bin/sh
 # selfchat-server installer: the one command the app shows.
 #
-#   curl -fsSL https://github.com/selfchat/server-releases/releases/latest/download/install.sh | sh
+#   curl -fsSL https://github.com/selfchat/mailbox-server-releases/releases/latest/download/install.sh | sh
 #
 # Detects the CPU, installs the binary and a systemd service, makes the
 # storage and backup keys, starts it and prints a pairing QR code. Run
@@ -10,7 +10,7 @@
 # command) the server pairs with the app by itself, with no QR code.
 set -eu
 
-REPO="selfchat/server-releases"
+REPO="selfchat/mailbox-server-releases"
 PREFIX="/usr/local/bin"
 
 # The key selfchat's releases are signed with (Ed25519). Every download is

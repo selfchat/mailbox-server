@@ -4,7 +4,7 @@
 ignore = [
     # crypto-bigint 0.5 timing, via OpenMLS's P-256/P-384 crates, which the
     # ciphersuite (X25519/Ed25519) doesn't use. Needs a newer OpenMLS.
-    # selfchat/server#61
+    # selfchat/mailbox-server#61
     "RUSTSEC-2026-0387",
     # rsa: only behind sqlx's MySQL driver, which isn't built.
     "RUSTSEC-2023-0071",

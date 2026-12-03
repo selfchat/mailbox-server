@@ -1,6 +1,6 @@
 [Unit]
 Description=selfchat server
-Documentation=https://github.com/selfchat/server
+Documentation=https://github.com/selfchat/mailbox-server
 After=network-online.target
 Wants=network-online.target
 
