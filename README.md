@@ -1,12 +1,13 @@
-# selfchat server
+# selfchat mailbox server
 
-One Linux binary for the selfchat mailbox server, and the push relay. The
-other parts of selfchat each have their own repository:
+One Linux binary for the selfchat mailbox server, and the push relay. A
+mailbox server holds your messages while your devices are off, in padded,
+sealed envelopes under anonymous inboxes: it can't read them or tell who
+they're for. Anyone can run one, on a Raspberry Pi, a NAS or a rented
+server. Like all of selfchat, it's free and open source.
 
-- [selfchat/client](https://github.com/selfchat/client): the app
-- [selfchat/proto](https://github.com/selfchat/proto): the protocol (`selfchat-proto`) and the API types
-- [selfchat/community-server](https://github.com/selfchat/community-server): the community server
-- [selfchat/gif-relay](https://github.com/selfchat/gif-relay): the GIF relay
+Downloads (binaries, the installer and the Docker image) are in
+[selfchat/mailbox-server-releases](https://github.com/selfchat/mailbox-server-releases).
 
 ## Status
 
@@ -102,11 +103,29 @@ passwords or sessions.
 cargo test --workspace
 ```
 
-`selfchat-proto` comes from selfchat/proto by tag. Protocol changes land
-there first, then this repository and the app pin the new tag; see
-[CONTRIBUTING.md](CONTRIBUTING.md#protocol-changes). While it's private,
-cargo needs read access to it: with `CARGO_NET_GIT_FETCH_WITH_CLI=true`,
-cargo uses git and your usual GitHub sign-in.
+`selfchat-proto` comes from [selfchat/proto](https://github.com/selfchat/proto)
+by tag; cargo fetches it for you. Protocol changes land there first, then
+this repository and the app pin the new tag; see
+[CONTRIBUTING.md](CONTRIBUTING.md#protocol-changes).
+
+## Contributing
+
+Issues and pull requests are welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md):
+how we pick up work, branch, write and release. Found a security problem?
+Please don't open an issue: report it privately from the
+[Security tab](https://github.com/selfchat/mailbox-server/security).
+
+## selfchat's repositories
+
+| Repository | What's in it |
+| --- | --- |
+| [client](https://github.com/selfchat/client) | The app, for Windows, macOS and Linux |
+| [proto](https://github.com/selfchat/proto) | The protocol, shared by the app and every server |
+| [mailbox-server](https://github.com/selfchat/mailbox-server) | The mailbox server, which holds your messages while you're offline, and the push relay (you are here) |
+| [community-server](https://github.com/selfchat/community-server) | The community server |
+| [gif-relay](https://github.com/selfchat/gif-relay) | The GIF relay |
+| [website](https://github.com/selfchat/website) | The landing page and guides |
+| [client-releases](https://github.com/selfchat/client-releases), [mailbox-server-releases](https://github.com/selfchat/mailbox-server-releases), [community-server-releases](https://github.com/selfchat/community-server-releases) | Downloads, built from the source by GitHub Actions |
 
 ## Licence
 
