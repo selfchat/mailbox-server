@@ -3,15 +3,16 @@ resolver = "2"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.29.1"
+version = "0.30.0"
 edition = "2021"
 rust-version = "1.94"
 license = "AGPL-3.0-or-later"
 repository = "https://github.com/selfchat/mailbox-server"
 
 [workspace.dependencies]
-# The shared protocol, from selfchat/proto by tag (see CONTRIBUTING.md).
-selfchat-proto = { git = "https://github.com/selfchat/proto", tag = "v0.30.0" }
+# The shared protocol, from selfchat/proto (see CONTRIBUTING.md). This is
+# proto 0.36.0 by rev: it moves to tag v0.36.0 once selfchat/proto#26 is tagged.
+selfchat-proto = { git = "https://github.com/selfchat/proto", rev = "0efcafd9760890078143f0b6c1b9c8fdaa73ba7c" }
 selfchat-mailbox = { path = "crates/selfchat-mailbox" }
 
 anyhow = "1"
@@ -20,7 +21,7 @@ base64 = "0.22"
 blake3 = "1"
 bytes = "1"
 clap = { version = "4", features = ["derive", "env"] }
-ed25519-dalek = { version = "2", features = ["rand_core"] }
+ed25519-dalek = { version = "3", features = ["rand_core"] }
 futures-util = "0.3"
 hex = "0.4"
 rand = "0.8"
