@@ -22,7 +22,7 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 serde.workspace = true
 toml = "0.8"
-age = "0.12"
+age = "0.13"
 tar = "0.4"
 opendal = { version = "0.59", default-features = false, features = [
     "auto-register-services",
