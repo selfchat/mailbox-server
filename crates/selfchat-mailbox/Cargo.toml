@@ -34,8 +34,8 @@ tracing.workspace = true
 uuid.workspace = true
 base64.workspace = true
 ed25519-dalek.workspace = true
-chacha20 = "0.9"
-chacha20poly1305 = "0.10"
+chacha20 = "0.10"
+chacha20poly1305 = "0.11"
 zeroize = "1"
 fs4 = { version = "1", optional = true }
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "query"], optional = true }
