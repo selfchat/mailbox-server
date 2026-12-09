@@ -403,4 +403,26 @@ mod tests {
         assert!(restore(&wrong, None, &tmp.path().join("x"), &tmp.path().join("x.key")).await.is_err());
         assert!(!tmp.path().join("missing.age").exists());
     }
+
+    /// A backup made with age 0.12 and a fixed key (see `tests/fixtures`)
+    /// must keep restoring after the age crate moves on.
+    #[tokio::test]
+    async fn restores_a_backup_made_before_the_age_update() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("backups");
+        std::fs::create_dir_all(&dir).unwrap();
+        let fixture = include_bytes!("../tests/fixtures/backup-age-0.12.tar.age");
+        std::fs::write(dir.join(format!("{PREFIX}2026-12-09T00-00-00{SUFFIX}")), fixture).unwrap();
+        let key_file = tmp.path().join("keys/backup.age");
+        std::fs::create_dir_all(key_file.parent().unwrap()).unwrap();
+        std::fs::write(&key_file, "# fixed key for the pinned backup\nAGE-SECRET-KEY-1NJP2MCNA5GCTLV3WUZ7TFL4F0SNTEGE557WPM6WYQZLAEYYH3ALSA7J3QR\n").unwrap();
+        let setup = Setup { config: BackupConfig::default(), key_file, default_dir: dir, storage_key: None };
+        let into = tmp.path().join("restored");
+        let key_out = tmp.path().join("restored.key");
+        restore(&setup, None, &into, &key_out).await.unwrap();
+        assert_eq!(std::fs::read(into.join("node.db")).unwrap(), b"database bytes");
+        assert_eq!(std::fs::read(into.join("node.key")).unwrap(), b"node key bytes");
+        assert_eq!(std::fs::read(into.join("blobs/one")).unwrap(), b"blob contents from before the age update");
+        assert_eq!(std::fs::read_to_string(&key_out).unwrap(), "storage-key-text");
+    }
 }
