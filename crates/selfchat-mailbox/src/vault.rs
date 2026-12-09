@@ -209,3 +209,50 @@ mod tests {
         assert_eq!(middle, &plain[333..700]);
     }
 }
+
+/// Made with the crypto crates before their major updates: a mailbox
+/// server's data must still open after updating, and the same input must
+/// still make the same bytes.
+#[cfg(test)]
+mod made_before_the_update {
+    use super::*;
+    use ed25519_dalek::{Signer, SigningKey};
+
+    #[test]
+    fn old_sealed_data_still_opens() {
+        let v = Vault::new(Some(&StorageKey::from_bytes([3u8; 32])));
+        let sealed = hex::decode("fb4dfc7f4e5807fa1b6dc828a7a6acdcc37bce7ab44755183c859b24a1a490a54ac703d678333e84bed5f3ab5003cec9d1e2d3c5").unwrap();
+        assert_eq!(v.open(&sealed).unwrap(), b"golden vault");
+        assert_eq!(v.tag("kind", "value"), "cLEeocyCGSqRy5L9DUZPl94yHFs5PX7o");
+        let mut c = v.file_cipher(&[4u8; 24], 0);
+        let mut buf = *b"golden file stream";
+        c.apply(&mut buf);
+        assert_eq!(hex::encode(buf), "4b087650f5246cc8c52f9b04c33a21872dc8");
+    }
+
+    #[test]
+    fn a_file_stream_at_an_offset_is_the_same_bytes() {
+        let v = Vault::new(Some(&StorageKey::from_bytes([3u8; 32])));
+        let mut c = v.file_cipher(&[4u8; 24], 7);
+        let mut buf = *b"file stream";
+        c.apply(&mut buf);
+        assert_eq!(hex::encode(buf), "c8c52f9b04c33a21872dc8");
+    }
+
+    #[test]
+    fn the_unkeyed_vault_makes_the_same_tags() {
+        assert_eq!(Vault::new(None).tag("owner", "alice"), "iY0-6uKZEzutYp1MPXerb1c-BuF6UACK");
+    }
+
+    #[test]
+    fn a_key_file_text_is_the_same_text() {
+        assert_eq!(&**StorageKey::from_bytes([9u8; 32]).encode(), "CQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQk");
+    }
+
+    #[test]
+    fn the_mailbox_id_and_signatures_come_out_the_same() {
+        let key = SigningKey::from_bytes(&[7u8; 32]);
+        assert_eq!(hex::encode(key.verifying_key().to_bytes()), "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c");
+        assert_eq!(hex::encode(key.sign(b"golden message").to_bytes()), "b1e1a1dfab5885d7270b322fdaf79ba92ac6797988f22f0928bb72c56d599b056aa201b14b9e38ea39ccf1bc8a19e00c656871364e89f03fba5ae980c07ad909");
+    }
+}
