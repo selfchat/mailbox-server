@@ -7,3 +7,7 @@ useDefault = true
 [[allowlists]]
 description = "Crate names in Cargo.lock (e.g. libcrux-secrets)"
 paths = ['''(^|/)Cargo\.lock$''']
+
+[[allowlists]]
+description = "The fixed test key for the backup made with age 0.12 (backup.rs tests); it only opens tests/fixtures/backup-age-0.12.tar.age"
+regexes = ['''AGE-SECRET-KEY-1NJP2MCNA5GCTLV3WUZ7TFL4F0SNTEGE557WPM6WYQZLAEYYH3ALSA7J3QR''']
