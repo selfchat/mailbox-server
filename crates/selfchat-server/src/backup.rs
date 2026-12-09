@@ -112,6 +112,8 @@ impl Setup {
         }
     }
 
+    // Classic X25519 on purpose: existing backups and recipients use it, and they must keep opening.
+    #[allow(deprecated)]
     fn recipient(&self) -> Result<Box<dyn age::Recipient + Send>> {
         match &self.config.recipient {
             Some(r) => Ok(Box::new(age::x25519::Recipient::from_str(r).map_err(|e| anyhow!("backup recipient isn't an age key: {e}"))?)),
@@ -122,6 +124,8 @@ impl Setup {
 
 /// The server's backup key: an age identity kept with the storage key,
 /// outside the data folder. Made if missing.
+// Classic X25519 on purpose: existing backups and recipients use it, and they must keep opening.
+#[allow(deprecated)]
 pub fn load_or_create_identity(path: &Path) -> Result<age::x25519::Identity> {
     match std::fs::read_to_string(path) {
         Ok(s) => {
