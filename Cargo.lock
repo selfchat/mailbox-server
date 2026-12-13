@@ -4765,7 +4765,7 @@ checksum = "2ab42ca02749e120097e328d91d415325bdf43b1c72c4c8badf37375fe40a813"
 
 [[package]]
 name = "selfchat-mailbox"
-version = "0.31.0"
+version = "0.32.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -4800,8 +4800,8 @@ dependencies = [
 
 [[package]]
 name = "selfchat-proto"
-version = "0.37.0"
-source = "git+https://github.com/selfchat/proto?tag=v0.37.0#ff53e83cb5d059c51b58f4c28380970389f0b346"
+version = "0.38.0"
+source = "git+https://github.com/selfchat/proto?tag=v0.38.0#dec2d4569eaecf02cd904748c2f558ec53312107"
 dependencies = [
  "base64 0.22.1",
  "bip39",
@@ -4821,7 +4821,7 @@ dependencies = [
 
 [[package]]
 name = "selfchat-push-relay"
-version = "0.31.0"
+version = "0.32.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -4842,7 +4842,7 @@ dependencies = [
 
 [[package]]
 name = "selfchat-server"
-version = "0.31.0"
+version = "0.32.0"
 dependencies = [
  "age",
  "anyhow",
