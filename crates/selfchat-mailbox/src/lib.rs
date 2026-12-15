@@ -351,6 +351,11 @@ impl Node {
     /// `"gifs=klipy"` and/or `"gifs=giphy"` when it's set up with GIF search.
     pub fn features(&self) -> Vec<String> {
         let mut f: Vec<String> = FEATURES.iter().map(|f| f.to_string()).collect();
+        if self.open_sign_up().is_some() {
+            // Settings of the whole server, which nobody who joins may
+            // change: without these, apps don't offer them.
+            f.retain(|f| f != "name" && f != "sync");
+        }
         if cfg!(feature = "iroh") {
             f.push(FEATURE_LISTEN.into());
         }

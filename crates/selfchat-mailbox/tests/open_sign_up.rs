@@ -201,3 +201,11 @@ async fn one_person_has_so_many_devices() {
     assert!(matches!(node.status(&one_more).await, Err(NodeError::Full)));
     assert!(node.status(&alice.cert).await.is_ok());
 }
+
+#[tokio::test]
+async fn apps_arent_offered_what_nobody_who_joins_may_change() {
+    let (_dir, node) = server(|_| {}).await;
+    let f = node.features();
+    assert!(!f.iter().any(|f| f == "name" || f == "sync"), "{f:?}");
+    assert!(f.iter().any(|f| f == "backups"));
+}
