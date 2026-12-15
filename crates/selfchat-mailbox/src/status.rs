@@ -62,8 +62,18 @@ impl Node {
             count("SELECT COUNT(*), COALESCE(SUM(size), 0) FROM blobs WHERE ?1 IS NULL OR owner = ?1", owner.map(str::to_owned)).await?;
         let (backups, backup_bytes) =
             count("SELECT COUNT(*), COALESCE(SUM(size), 0) FROM backups WHERE ?1 IS NULL OR owner = ?1", owner.map(str::to_owned)).await?;
-        let dir = self.config().data_dir.clone();
-        let disk_used = tokio::task::spawn_blocking(move || folder_size(&dir)).await.unwrap_or(0);
+        // People on an open server see their own room, not the server's disk.
+        let room = owner.and(self.open_sign_up()).map(|o| o.room_bytes);
+        let (disk_used, disk_free) = match room {
+            Some(room) => {
+                let used = mail_bytes + file_bytes + backup_bytes;
+                (used, Some(room.saturating_sub(used)))
+            }
+            None => {
+                let dir = self.config().data_dir.clone();
+                (tokio::task::spawn_blocking(move || folder_size(&dir)).await.unwrap_or(0), disk_free(&self.config().data_dir))
+            }
+        };
         Ok(NodeStatus {
             version: env!("CARGO_PKG_VERSION").into(),
             node_id: self.node_id().await.ok(),
@@ -75,7 +85,7 @@ impl Node {
             backups,
             backup_bytes,
             disk_used,
-            disk_free: disk_free(&self.config().data_dir),
+            disk_free,
             name: self.name().await?,
             gifs: self.has_gifs(),
             gifs_for_friends: self.has_gifs() && self.shares_gifs(),

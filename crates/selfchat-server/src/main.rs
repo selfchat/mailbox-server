@@ -3,6 +3,7 @@
 //! ```text
 //! selfchat-server run                 start (a mailbox server for now)
 //! selfchat-server pair                show a pairing link and QR code for the app
+//! selfchat-server address             the link anyone can join with (open sign-up)
 //! selfchat-server init-key            make the storage key file
 //! selfchat-server mailbox show        who this mailbox holds mail for
 //! selfchat-server status              devices, mail waiting, disk
@@ -24,6 +25,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use qrcode::render::unicode::Dense1x2;
 use qrcode::QrCode;
 use selfchat_mailbox::iroh_api::{IrohConfig, NodeEndpoint};
+use selfchat_mailbox::open::{OpenSignUp, OPEN_CODE};
 use selfchat_mailbox::{now_ms, GifService, Node, NodeConfig, StorageKey};
 use selfchat_proto::pairing::PairingLink;
 use selfchat_proto::setup::SetupToken;
@@ -52,6 +54,21 @@ struct Cli {
     #[arg(long, global = true, env = "SELFCHAT_MORE_OWNERS", value_parser = clap::builder::FalseyValueParser::new())]
     more_owners: bool,
 
+    /// Let anyone with this server's link join it, each with a room of their
+    /// own. Off by default. For a server of its own, not your own mailbox:
+    /// no one's app can change its settings. See docs/open-sign-up.md.
+    #[arg(long, global = true, env = "SELFCHAT_OPEN_SIGN_UP", value_parser = clap::builder::FalseyValueParser::new())]
+    open_sign_up: bool,
+
+    /// With open sign-up, all one person may keep, in megabytes: messages,
+    /// files and their newest backup together.
+    #[arg(long, global = true, env = "SELFCHAT_ROOM_MB", default_value_t = 500, value_parser = clap::value_parser!(u64).range(1..=1_000_000))]
+    room_mb: u64,
+
+    /// With open sign-up, how many people may join.
+    #[arg(long, global = true, env = "SELFCHAT_MAX_PEOPLE", default_value_t = 1000)]
+    max_people: u64,
+
     /// Settings file (TOML). Read if it's there; see docs/mailbox-server.md.
     #[arg(long, global = true, env = "SELFCHAT_CONFIG")]
     config: Option<PathBuf>,
@@ -75,6 +92,9 @@ enum Command {
     Run(RunArgs),
     /// Make a one-time pairing link and show it, with a QR code, for the app.
     Pair(PairArgs),
+    /// Show the link anyone can join with, when open sign-up is on. It
+    /// doesn't run out.
+    Address,
     /// Make the storage key file if there isn't one yet, and say where it is.
     InitKey,
     /// Paired devices, last contact, mail waiting, files, backups and disk.
@@ -279,7 +299,7 @@ fn ago(ms: i64) -> String {
     }
 }
 
-async fn status(node: &Node) -> Result<()> {
+async fn status(node: &Node, open: bool) -> Result<()> {
     let s = node.status_local().await?;
     println!("selfchat-server {}", s.version);
     if let Some(name) = &s.name {
@@ -288,7 +308,10 @@ async fn status(node: &Node) -> Result<()> {
     if let Some(id) = &s.node_id {
         println!("Mailbox id: {id}");
     }
-    if s.devices.is_empty() {
+    if open {
+        let people: std::collections::HashSet<&str> = s.devices.iter().map(|d| d.identity.as_str()).collect();
+        println!("\nOpen sign-up: {} people, {} devices", people.len(), s.devices.len());
+    } else if s.devices.is_empty() {
         println!("
 No devices paired yet. Run `selfchat-server pair`.");
     } else {
@@ -381,6 +404,14 @@ async fn main() -> Result<()> {
     match command {
         Command::Run(args) => run(&cli, args).await,
         Command::Pair(args) => pair(&cli, args).await,
+        Command::Address => {
+            if !cli.open_sign_up {
+                bail!("Open sign-up is off, so only a one-time link works: run `selfchat-server pair`. To let anyone with the link join, set SELFCHAT_OPEN_SIGN_UP=true.");
+            }
+            let node = open_node(&cli, None).await?;
+            println!("{}", pairing_link(&node, OPEN_CODE.into(), None).await?.encode());
+            Ok(())
+        }
         Command::Backup(cmd) => {
             let config = load_config(&cli)?;
             let needs_key = matches!(cmd, BackupCommand::Now);
@@ -397,7 +428,7 @@ async fn main() -> Result<()> {
                 BackupCommand::Restore { name, into, key_out } => backup::restore(&setup, name.as_deref(), &into, &key_out).await,
             }
         }
-        Command::Status => status(&open_node(&cli, None).await?).await,
+        Command::Status => status(&open_node(&cli, None).await?, cli.open_sign_up).await,
         Command::Forget { device } => {
             let node = open_node(&cli, None).await?;
             match node.unpair(&device).await {
@@ -425,6 +456,11 @@ async fn open_node(cli: &Cli, run: Option<&RunArgs>) -> Result<Node> {
     let mut cfg = NodeConfig::new(data_dir);
     cfg.storage_key = Some(storage_key(cli)?);
     cfg.more_owners = cli.more_owners;
+    if cli.open_sign_up {
+        // One backup each: more would take the room messages and files need.
+        cfg.backups_kept = 1;
+        cfg.open = Some(OpenSignUp { room_bytes: cli.room_mb * 1024 * 1024, max_people: cli.max_people, ..OpenSignUp::default() });
+    }
     if let Some(run) = run {
         cfg.max_blob_bytes = run.max_file_mb * 1024 * 1024;
         let key = |k: &Option<String>| k.as_deref().map(str::trim).filter(|k| !k.is_empty()).map(str::to_owned);
@@ -499,6 +535,12 @@ async fn run(cli: &Cli, args: RunArgs) -> Result<()> {
             .context("couldn't start the iroh endpoint")?;
         if let Some(token) = setup {
             iroh.start_setup(token).await?;
+        } else if cli.open_sign_up {
+            tracing::info!(
+                "Open sign-up is on: anyone with the link from `selfchat-server address` can join, up to {} people with {} MB each.",
+                cli.max_people,
+                cli.room_mb
+            );
         } else if !node.is_paired().await? {
             // So a mailbox server in Docker can be paired from its logs, without
             // `docker exec`. Wait briefly for the relay, so pairing is fast.
@@ -513,7 +555,7 @@ async fn run(cli: &Cli, args: RunArgs) -> Result<()> {
         }
         Some(iroh)
     };
-    if iroh.is_none() && !node.is_paired().await? {
+    if iroh.is_none() && !cli.open_sign_up && !node.is_paired().await? {
         tracing::info!("Not paired yet. Run `selfchat-server pair` and scan the QR code in the app.");
     }
 
@@ -550,19 +592,9 @@ async fn pair(cli: &Cli, args: PairArgs) -> Result<()> {
 /// code. Returns the relay the link names, if the mailbox knew one.
 async fn print_pairing(node: &Node, public_url: Option<String>) -> Result<Option<String>> {
     let code = node.new_pairing_code().await?;
-    // The mailbox's iroh id comes from its key; the running server records its
-    // relay so the app's first connection is fast.
-    let node_id = iroh::SecretKey::from_bytes(&node.node_secret().await?).public();
-    let node_id = selfchat_mailbox::iroh_api::id_string(&node_id);
-    let relay = node.meta(selfchat_mailbox::iroh_api::META_RELAY).await?;
-    let link = PairingLink {
-        v: 1,
-        code: code.clone(),
-        node: Some(node_id),
-        relay: relay.clone(),
-        url: public_url,
-    }
-    .encode();
+    let link = pairing_link(node, code.clone(), public_url).await?;
+    let relay = link.relay.clone();
+    let link = link.encode();
     let qr = QrCode::new(link.as_bytes())?
         .render::<Dense1x2>()
         .dark_color(Dense1x2::Light)
@@ -574,6 +606,20 @@ async fn print_pairing(node: &Node, public_url: Option<String>) -> Result<Option
     println!("Or paste this link:\n  {link}\n");
     println!("The link works once, for the next 15 minutes (code {code}).");
     Ok(relay)
+}
+
+/// The link to this server with `code`.
+async fn pairing_link(node: &Node, code: String, url: Option<String>) -> Result<PairingLink> {
+    // The mailbox's iroh id comes from its key; the running server records its
+    // relay so the app's first connection is fast.
+    let id = iroh::SecretKey::from_bytes(&node.node_secret().await?).public();
+    Ok(PairingLink {
+        v: 1,
+        code,
+        node: Some(selfchat_mailbox::iroh_api::id_string(&id)),
+        relay: node.meta(selfchat_mailbox::iroh_api::META_RELAY).await?,
+        url,
+    })
 }
 
 #[cfg(test)]

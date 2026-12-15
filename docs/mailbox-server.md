@@ -47,6 +47,9 @@ docker compose exec selfchat selfchat-server pair
 No web server or domain is needed: the app reaches the mailbox server over
 iroh.
 
+To let anyone with a link use a server, each with their own room, see
+[open-sign-up.md](open-sign-up.md).
+
 ## What it keeps
 
 | Data | How long |
