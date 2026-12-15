@@ -22,6 +22,7 @@ Everyday messaging are done (v0.11.0); calls come next, in Phase 4.
 | Latest encrypted backup per owner | Done |
 | The mailbox server over iroh (`selfchat-proto::node`): reachable by its key with no domain or open port; pairing links carry its iroh id | Done (v0.3.0) |
 | Key package stock per device, so friends can start a chat while you're offline | Done (v0.3.0) |
+| Open sign-up: anyone with the link joins, with a limit on room and people ([docs/open-sign-up.md](docs/open-sign-up.md)) | Done (v0.35.0) |
 | Built-in iroh-relay | Phase 4: Calls |
 | Opaque inboxes, padding, and holding mail for friends (allow-list, limits, keep-for) | Done (v0.11.0) |
 | Encrypted storage, nothing identifying in logs, abuse limits, `status` and `forget` | Done (v0.11.0) |

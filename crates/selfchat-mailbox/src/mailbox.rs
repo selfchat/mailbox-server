@@ -80,7 +80,7 @@ impl Node {
     /// The mailbox's configured time, unless an owner set one.
     pub(crate) async fn owner_keep_ms(&self) -> Result<Option<i64>> {
         Ok(match self.stored_settings().await? {
-            Some(s) => s.limits.keep.as_ms(),
+            Some(s) => self.keep_at_most(s.limits.keep.as_ms()),
             None => Some(self.config().mail_ttl_ms),
         })
     }
@@ -182,6 +182,10 @@ impl Node {
     /// The owner (tag) who paired first: the server-wide settings and the
     /// siblings are theirs.
     pub(crate) async fn first_owner(&self) -> Result<Option<String>> {
+        // An open server's settings are its admin's, never the first stranger's.
+        if self.open_sign_up().is_some() {
+            return Ok(None);
+        }
         Ok(sqlx::query("SELECT tag FROM owners ORDER BY added_at, tag LIMIT 1")
             .fetch_optional(self.db())
             .await?
@@ -242,6 +246,9 @@ impl Node {
         let slot = self.inbox_slot(&rule.inbox);
         // Someone else already holds mail for this inbox here: theirs stays.
         self.require_own_inbox(owner, &slot).await?;
+        if let Some(owner) = owner {
+            self.inbox_fits(owner, &slot).await?;
+        }
         let held = sqlx::query(
             "INSERT INTO inboxes (slot, rule, added_at, owner) VALUES (?, ?, ?, ?)
              ON CONFLICT(slot) DO UPDATE SET rule = excluded.rule
@@ -266,6 +273,7 @@ impl Node {
     /// mailbox's total. Makes room by deleting the slot's oldest mail if the
     /// owner chose that.
     pub(crate) async fn make_room(&self, slot: &str, slot_limit: Option<u64>, size: u64) -> Result<()> {
+        self.mail_fits(slot, size).await?;
         let limits = self.limits().await?;
         // Until the owner sets one, a total that keeps the disk from filling.
         let total_limit = limits.total_bytes.unwrap_or(self.config().default_total_mail_bytes);
@@ -273,7 +281,8 @@ impl Node {
             let used = self.slot_bytes(slot).await?;
             let total: i64 = sqlx::query("SELECT COALESCE(SUM(size), 0) FROM mail").fetch_one(self.db()).await?.get(0);
             let over_slot = slot_limit.is_some_and(|l| used + size > l);
-            let over_total = total as u64 + size > total_limit;
+            // On an open server each person's own room is the limit.
+            let over_total = self.open_sign_up().is_none() && total as u64 + size > total_limit;
             if !over_slot && !over_total {
                 return Ok(());
             }
@@ -427,7 +436,7 @@ impl Node {
         let default_keep = self.limits().await?.keep;
         let mut removed = 0;
         for rule in self.inbox_rules().await? {
-            let Some(ms) = rule.keep.unwrap_or(default_keep).as_ms() else { continue };
+            let Some(ms) = self.keep_at_most(rule.keep.unwrap_or(default_keep).as_ms()) else { continue };
             let slot = self.inbox_slot(&rule.inbox);
             removed += sqlx::query("DELETE FROM mail WHERE slot = ? AND received_at < ?")
                 .bind(&slot)

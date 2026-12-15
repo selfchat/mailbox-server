@@ -22,6 +22,11 @@ services:
       # 80 and 443 open and that name pointing at this machine.
       SELFCHAT_RELAY_HOSTNAME: ${SELFCHAT_RELAY_HOSTNAME:-}
       SELFCHAT_RELAY_CONTACT: ${SELFCHAT_RELAY_CONTACT:-}
+      # Let anyone with this server's link join, each with their own room.
+      # Use a separate server for it: docs/open-sign-up.md.
+      SELFCHAT_OPEN_SIGN_UP: ${SELFCHAT_OPEN_SIGN_UP:-false}
+      SELFCHAT_ROOM_MB: ${SELFCHAT_ROOM_MB:-500}
+      SELFCHAT_MAX_PEOPLE: ${SELFCHAT_MAX_PEOPLE:-1000}
     volumes:
       - selfchat-data:/var/lib/selfchat
       - selfchat-key:/etc/selfchat # storage and backup keys: back these up

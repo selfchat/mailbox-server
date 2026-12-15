@@ -169,6 +169,8 @@ hold your messages if they offer and you accept.
 | **add a mailbox server** | Connecting a mailbox server to your account. On screen: "Add a mailbox server". | `add_mailbox_server` | add a node, add a server that's always on |
 | **setup command** | The command you paste on the server to set it up; it holds a **setup token**. | `SetupToken`, `SELFCHAT_SETUP` | install command, join command, setup code |
 | **pair** | What a mailbox server and your device do when they're connected to your account, and the CLI's `pair` command. Only for mailbox servers. | `pair`, `Pair` | link (for mailboxes), register, claim |
+| **open sign-up** | A mailbox server's setting that lets anyone with its link join, each with their own **room** (what one person may keep there). | `OpenSignUp`, `SELFCHAT_OPEN_SIGN_UP`, `room` | public server, registration, open registration, quota (on screen) |
+| **selfchat's mailbox server** | The mailbox server selfchat runs, with open sign-up. Off until someone chooses it. | `SELFCHAT_MAILBOX` | the cloud, our servers, default server, official server |
 | **pairing link** | The link `selfchat-server pair` shows (or the server prints in its logs) to paste into the app. | `PairingLink` | pairing code (on screen), setup link, node link |
 | **forget a device** | Making a mailbox stop holding mail and backups for one of your devices. | `Unpair` (old) → `forget_device` | unpair (on screen), kick, remove (for this) |
 | **remove a mailbox** | Your devices stop using it. What it holds stays on the server. | `remove_mailbox` | unpair, delete, disconnect |

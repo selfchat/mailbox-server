@@ -23,6 +23,7 @@ mod legacy;
 pub mod limits;
 pub mod setup;
 pub mod mailbox;
+pub mod open;
 mod status;
 pub mod sync;
 pub mod vault;
@@ -61,6 +62,10 @@ pub enum NodeError {
     UnknownRecipient,
     #[error("That pairing link is wrong or has expired. Make a new one with `selfchat-server pair`.")]
     BadPairingCode,
+    #[error("Couldn't join this mailbox server. Check this device's clock and try again.")]
+    BadJoin,
+    #[error("This mailbox server has no room for new people right now.")]
+    NoRoomForPeople,
     /// Someone else already owns this mailbox server.
     #[error("This mailbox server is someone else's. Ask them to hold your messages for you instead, or set up your own.")]
     OwnedBySomeoneElse,
@@ -185,6 +190,8 @@ pub struct NodeConfig {
     /// messages for my friends" instead. Owners from before it was off
     /// keep working either way.
     pub more_owners: bool,
+    /// Let anyone with the server's link join ([`open`]). Off by default.
+    pub open: Option<open::OpenSignUp>,
 }
 
 impl NodeConfig {
@@ -193,6 +200,7 @@ impl NodeConfig {
             data_dir: data_dir.into(),
             storage_key: None,
             more_owners: false,
+            open: None,
             mail_ttl_ms: 30 * DAY_MS,
             max_blob_bytes: 2 * 1024 * 1024 * 1024,
             max_mail_bytes_per_owner: 512 * 1024 * 1024,
@@ -537,6 +545,9 @@ impl Node {
             return Err(NodeError::BadCert);
         }
         let now = now_ms();
+        if self.joins(code, &cert.identity, now).await? {
+            return self.join(cert, now).await;
+        }
         let code = code.trim().to_ascii_uppercase();
         let mut tx = self.db().begin().await?;
         let used = sqlx::query(
@@ -552,19 +563,42 @@ impl Node {
         }
         // One person's server: another of the owner's devices may pair, a
         // second person may not (unless the server allows more owners).
-        if !self.inner.cfg.more_owners {
+        if !self.inner.cfg.more_owners && self.open_sign_up().is_none() {
             let tag = self.owner_tag(&cert.identity);
             let other = sqlx::query("SELECT 1 FROM owners WHERE tag != ? LIMIT 1").bind(&tag).fetch_optional(&mut *tx).await?;
             if other.is_some() {
                 return Err(NodeError::OwnedBySomeoneElse);
             }
         }
-        sqlx::query("INSERT OR IGNORE INTO owners (tag, identity, added_at) VALUES (?, ?, ?)")
-            .bind(self.owner_tag(&cert.identity))
-            .bind(self.vault().seal_str(&cert.identity))
-            .bind(now)
-            .execute(&mut *tx)
-            .await?;
+        self.add_owner(tx, cert, now, i64::MAX as u64).await
+    }
+
+    /// Adds someone who joined an open server, while there's room for them.
+    async fn join(&self, cert: &DeviceCert, now: i64) -> Result<String> {
+        let most = self.open_sign_up().map_or(0, |o| o.max_people);
+        self.device_fits(&self.owner_tag(&cert.identity), &self.device_tag(&cert.device)).await?;
+        self.add_owner(self.db().begin().await?, cert, now, most).await
+    }
+
+    /// Makes a certificate's identity an owner, unless that would be more
+    /// than `most`, and takes its device.
+    async fn add_owner(&self, mut tx: sqlx::Transaction<'_, sqlx::Sqlite>, cert: &DeviceCert, now: i64, most: u64) -> Result<String> {
+        let tag = self.owner_tag(&cert.identity);
+        // Counted and added in one statement, so people joining together
+        // can't all be the last one in.
+        sqlx::query(
+            "INSERT OR IGNORE INTO owners (tag, identity, added_at)
+             SELECT ?1, ?2, ?3 WHERE (SELECT COUNT(*) FROM owners) < ?4",
+        )
+        .bind(&tag)
+        .bind(self.vault().seal_str(&cert.identity))
+        .bind(now)
+        .bind(most.min(i64::MAX as u64) as i64)
+        .execute(&mut *tx)
+        .await?;
+        if sqlx::query("SELECT 1 FROM owners WHERE tag = ?").bind(&tag).fetch_optional(&mut *tx).await?.is_none() {
+            return Err(NodeError::NoRoomForPeople);
+        }
         self.upsert_device(&mut tx, cert, now).await?;
         sqlx::query("DELETE FROM revoked_devices WHERE tag = ?")
             .bind(self.device_tag(&cert.device))
@@ -605,6 +639,7 @@ impl Node {
         if revoked.is_some() {
             return Err(NodeError::NotPaired);
         }
+        self.device_fits(&self.owner_tag(&cert.identity), &self.device_tag(&cert.device)).await?;
         let mut conn = self.db().acquire().await?;
         self.upsert_device(&mut conn, cert, now_ms()).await?;
         Ok(cert.identity.clone())
@@ -933,6 +968,7 @@ impl Node {
             hasher: blake3::Hasher::new(),
             size: 0,
             used: 0,
+            other: 0,
         })
     }
 
@@ -957,19 +993,33 @@ impl Node {
         SealedReader::open(self.vault(), path, offset).await
     }
 
-    fn upload_path(&self, name: &str) -> PathBuf {
+    fn upload_path(&self, owner: &str, name: &str) -> PathBuf {
         let tag = self.vault().tag("upload", name);
-        self.inner.cfg.data_dir.join("uploads").join(format!("{tag}.part"))
+        self.inner.cfg.data_dir.join("uploads").join(format!("{owner}.{tag}.part"))
+    }
+
+    /// Bytes of an owner's unfinished uploads, apart from the one at `this`.
+    async fn unfinished_bytes(&self, owner: &str, this: &std::path::Path) -> Result<u64> {
+        let Some(dir) = this.parent() else { return Ok(0) };
+        let mut entries = tokio::fs::read_dir(dir).await?;
+        let mut sum = 0;
+        while let Some(e) = entries.next_entry().await? {
+            if e.path() != this && e.file_name().to_string_lossy().starts_with(&format!("{owner}.")) {
+                sum += e.metadata().await.map_or(0, |m| m.len());
+            }
+        }
+        Ok(sum)
     }
 
     /// Appends `data` at `offset` to an upload in progress. Returns the path
-    /// once all `total` bytes are there.
-    async fn upload_part(&self, name: &str, offset: u64, data: &[u8], total: u64) -> Result<Option<PathBuf>> {
+    /// once all `total` bytes are there. `replacing` bytes of what `owner` (a
+    /// tag) keeps go once it's finished.
+    async fn upload_part(&self, owner: &str, name: &str, offset: u64, data: &[u8], total: u64, replacing: u64) -> Result<Option<PathBuf>> {
         use tokio::io::AsyncWriteExt as _;
         // One part at a time: a part sent twice (a retry while the first is
         // still arriving) can't be appended twice.
         let _part = self.inner.upload_lock.lock().await;
-        let path = self.upload_path(name);
+        let path = self.upload_path(owner, name);
         tokio::fs::create_dir_all(path.parent().expect("has parent")).await?;
         let have = match tokio::fs::metadata(&path).await {
             Ok(m) if offset > 0 => m.len(),
@@ -977,6 +1027,11 @@ impl Node {
         };
         if offset != have || offset + data.len() as u64 > total {
             return Err(NodeError::BadUpload(have));
+        }
+        if self.open_sign_up().is_some() {
+            // Unfinished uploads take up room too: otherwise starting many fills the disk.
+            let others = self.unfinished_bytes(owner, &path).await?;
+            self.fits(owner, others.saturating_add(total), replacing).await?;
         }
         let mut f = tokio::fs::OpenOptions::new()
             .create(true)
@@ -1007,7 +1062,9 @@ impl Node {
         if total > self.inner.cfg.max_blob_bytes {
             return Err(NodeError::TooLarge);
         }
-        let Some(part) = self.upload_part(&format!("blob-{}-{hash}", self.owner_tag(owner)), offset, data, total).await? else {
+        let tag = self.owner_tag(owner);
+        let again = self.kept_blob_bytes(&tag, &self.vault().tag("blob", hash)).await?;
+        let Some(part) = self.upload_part(&tag, &format!("blob-{tag}-{hash}"), offset, data, total, again).await? else {
             return Ok(false);
         };
         let result = async {
@@ -1039,7 +1096,7 @@ impl Node {
     /// configured time until an owner sets one), or never.
     async fn file_expiry(&self, now: i64) -> Result<Option<i64>> {
         Ok(match self.stored_settings().await? {
-            Some(s) => s.limits.file_keep.as_ms().map(|ms| now + ms),
+            Some(s) => self.keep_at_most(s.limits.file_keep.as_ms()).map(|ms| now + ms),
             None => Some(now + self.inner.cfg.mail_ttl_ms),
         })
     }
@@ -1128,7 +1185,9 @@ impl Node {
             return Err(NodeError::TooLarge);
         }
         let name = format!("backup-{}-{identity}", self.device_tag(device));
-        let Some(part) = self.upload_part(&name, offset, data, total).await? else {
+        let owner = self.owner_tag(identity);
+        let going = self.backup_bytes_replaced(&owner).await?;
+        let Some(part) = self.upload_part(&owner, &name, offset, data, total, going).await? else {
             return Ok(None);
         };
         let info = self.put_backup_file(identity, &part, total).await;
@@ -1201,6 +1260,9 @@ impl Node {
         let kept = async {
             let _step = self.inner.backup_lock.lock().await;
             let (owner, info) = self.next_backup(identity, size).await?;
+            // The ones this pushes out make room for it.
+            let going = self.backup_bytes_replaced(&owner).await?;
+            self.fits(&owner, size, going).await?;
             let path = self.backup_path(&owner, info.updated_at);
             tokio::fs::rename(tmp, &path).await?;
             if let Err(e) = self.record_backup(&owner, &info).await {
@@ -1243,6 +1305,12 @@ impl Node {
         }
         self.prune_backups(owner, self.backups_kept().await?).await?;
         Ok(info.clone())
+    }
+
+    /// Bytes of the backups that go when a new one is kept.
+    async fn backup_bytes_replaced(&self, owner: &str) -> Result<u64> {
+        let stay = self.backups_kept().await? - 1;
+        Ok(self.backups_of(owner).await?.iter().skip(stay).map(|b| b.size).sum())
     }
 
     /// The owner's backups, newest first.
@@ -1348,6 +1416,7 @@ impl Node {
                 gone += 1;
             }
         }
+        self.sweep_people(now).await?;
         self.sweep_changes(now).await?;
         self.sweep_uploads(now).await?;
         sqlx::query("DELETE FROM pairing_codes WHERE expires_at < ?")
@@ -1384,6 +1453,13 @@ impl Node {
             }
         }
         Ok(())
+    }
+
+    /// The size of a file an owner already keeps, or 0.
+    async fn kept_blob_bytes(&self, owner: &str, tag: &str) -> Result<u64> {
+        let size: Option<i64> =
+            sqlx::query_scalar("SELECT size FROM blobs WHERE tag = ? AND owner = ?").bind(tag).bind(owner).fetch_optional(self.db()).await?;
+        Ok(size.unwrap_or(0) as u64)
     }
 
     /// Bytes of files kept for an owner (tag).
@@ -1425,6 +1501,8 @@ pub struct BlobWriter {
     size: u64,
     /// The owner's other files, in bytes, when writing started.
     used: u64,
+    /// All else the owner keeps, in bytes, when writing started.
+    other: u64,
 }
 
 impl BlobWriter {
@@ -1438,6 +1516,13 @@ impl BlobWriter {
         }
         // Each owner's files together stay under their quota.
         if self.used + self.size > self.node.inner.cfg.max_file_bytes_per_owner {
+            return Err(NodeError::Full);
+        }
+        if self.size == chunk.len() as u64 {
+            let again = self.node.kept_blob_bytes(&self.owner, &self.tag).await?;
+            self.other = self.node.owner_bytes(&self.owner).await?.saturating_sub(again);
+        }
+        if self.node.open_sign_up().is_some_and(|o| self.other + self.size > o.room_bytes) {
             return Err(NodeError::Full);
         }
         self.hasher.update(chunk);
@@ -1463,6 +1548,11 @@ impl BlobWriter {
         if others as u64 + self.size > self.node.inner.cfg.max_file_bytes_per_owner {
             remove_if_exists(&tmp).await?;
             return Err(NodeError::Full);
+        }
+        let again = self.node.kept_blob_bytes(&self.owner, &self.tag).await?;
+        if let Err(e) = self.node.fits(&self.owner, self.size, again).await {
+            remove_if_exists(&tmp).await?;
+            return Err(e);
         }
         tokio::fs::rename(&tmp, &self.final_path).await?;
         let now = now_ms();
