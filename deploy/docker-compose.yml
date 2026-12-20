@@ -22,6 +22,9 @@ services:
       # 80 and 443 open and that name pointing at this machine.
       SELFCHAT_RELAY_HOSTNAME: ${SELFCHAT_RELAY_HOSTNAME:-}
       SELFCHAT_RELAY_CONTACT: ${SELFCHAT_RELAY_CONTACT:-}
+      # Numbers for Prometheus at this address, e.g. 127.0.0.1:9480. Off when
+      # empty: docs/mailbox-server.md > Metrics.
+      SELFCHAT_METRICS_LISTEN: ${SELFCHAT_METRICS_LISTEN:-}
       # Let anyone with this server's link join, each with their own room.
       # Use a separate server for it: docs/open-sign-up.md.
       SELFCHAT_OPEN_SIGN_UP: ${SELFCHAT_OPEN_SIGN_UP:-false}
