@@ -1,29 +1,213 @@
 name: Release
 
+# A vX.Y.Z tag publishes that version of selfchat-server on this
+# repository's releases page:
+#
+# - a release with static Linux binaries (x86-64 and ARM64), the
+#   installer and the deploy files, each signed, with the setup guide
+#   (docs/setup.md) and the changes as its notes;
+# - the multi-arch Docker image ghcr.io/selfchat/server:vX.Y.Z, and
+#   :latest for the newest version.
+#
+# This repository is public, so GitHub's runners are free, and the image
+# is public too.
+#
+# To publish an existing version again by hand: run this workflow with the
+# tag. To check the build without publishing anything, run it on a branch
+# with no tag.
+#
+# Releases up to 0.35.0 were published in selfchat/mailbox-server-releases
+# (now archived) as server-vX.Y.Z; install.sh
+# still fetches those from there when asked for one (0.35.0 is here too).
+
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to publish, e.g. v0.35.0. Empty: only build this branch, publishing nothing (a test)"
+        required: false
+        default: ""
 
 permissions:
-  contents: write
+  contents: read
 
-# The release runs on GitHub's runners (RELEASE_RUNNER, ubuntu-latest by
-# default). If GitHub can't run it at all (an outage, a billing hold), it
-# runs again on our own runner (RELEASE_FALLBACK_RUNNER). A release that
-# started and then failed isn't run twice.
 jobs:
-  github:
-    uses: ./.github/workflows/release-steps.yml
-    with:
-      runner: ${{ vars.RELEASE_RUNNER || '"ubuntu-latest"' }}
-    secrets:
-      SERVER_RELEASES_DEPLOY_KEY: ${{ secrets.SERVER_RELEASES_DEPLOY_KEY }}
+  version:
+    name: Which version
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.v.outputs.tag }}
+      ref: ${{ steps.v.outputs.ref }}
+      publish: ${{ steps.v.outputs.publish }}
+    steps:
+      - id: v
+        env:
+          TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [ -z "$TAG" ]; then
+            echo "ref=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            echo "Test build of $GITHUB_REF_NAME: nothing is published."
+            exit 0
+          fi
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Expected a tag like v0.35.0, got $TAG"
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "ref=refs/tags/$TAG" >> "$GITHUB_OUTPUT"
+          echo "publish=true" >> "$GITHUB_OUTPUT"
 
-  fallback:
-    needs: github
-    if: ${{ always() && needs.github.result == 'failure' && needs.github.outputs.started != 'true' }}
-    uses: ./.github/workflows/release-steps.yml
-    with:
-      runner: ${{ vars.RELEASE_FALLBACK_RUNNER || '["self-hosted","ARM64"]' }}
-    secrets:
-      SERVER_RELEASES_DEPLOY_KEY: ${{ secrets.SERVER_RELEASES_DEPLOY_KEY }}
+  # Static Linux binaries: musl, so they run on any distro, a Raspberry Pi
+  # or a NAS, whatever its C library. selfchat-proto is public: cargo
+  # fetches it over https with no key.
+  binaries:
+    name: Linux ${{ matrix.arch }} binary
+    needs: version
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-latest
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.version.outputs.ref }}
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+          targets: ${{ matrix.arch }}-unknown-linux-musl
+      - run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - run: cargo build --release -p selfchat-server --locked --target ${{ matrix.arch }}-unknown-linux-musl
+      - name: Name and checksum it
+        run: |
+          mkdir out
+          cp target/${{ matrix.arch }}-unknown-linux-musl/release/selfchat-server out/selfchat-server-${{ matrix.arch }}-linux
+          cd out && sha256sum selfchat-server-${{ matrix.arch }}-linux > selfchat-server-${{ matrix.arch }}-linux.sha256
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: selfchat-server-${{ matrix.arch }}-linux
+          path: out/*
+
+  publish:
+    name: Publish
+    needs: [version, binaries]
+    if: needs.version.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.version.outputs.ref }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          path: out
+          merge-multiple: true
+      - name: Gather the installer and deploy files
+        run: |
+          cp deploy/install.sh deploy/selfchat.service deploy/docker-compose.yml out/
+          (cd out && sha256sum install.sh > install.sh.sha256)
+          ls -l out
+      # Every file gets an Ed25519 signature (name.sig). install.sh has the
+      # public key built in and checks the binary and the service file
+      # before installing them. The private key is only in this secret,
+      # and only here, for the moment it takes to sign.
+      - name: Sign
+        env:
+          SIGNING_KEY: ${{ secrets.SERVER_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "$SIGNING_KEY" ]; then
+            echo "::error::The SERVER_SIGNING_KEY secret isn't set in this repository."
+            exit 1
+          fi
+          key="$RUNNER_TEMP/signing.pem"
+          trap 'rm -f "$key"' EXIT
+          umask 077
+          printf '%s\n' "$SIGNING_KEY" > "$key"
+          openssl pkey -in "$key" -pubout -out "$RUNNER_TEMP/signing.pub"
+          for f in out/*; do
+            openssl pkeyutl -sign -inkey "$key" -rawin -in "$f" -out "$f.sig"
+            openssl pkeyutl -verify -pubin -inkey "$RUNNER_TEMP/signing.pub" -rawin -in "$f" -sigfile "$f.sig" >/dev/null
+          done
+          # The installer must carry this same key, or nothing would install.
+          grep -q "$(sed -n 2p "$RUNNER_TEMP/signing.pub")" out/install.sh
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" out/* -R "$GITHUB_REPOSITORY" --clobber
+          else
+            # The setup guide, then the changes since the last release.
+            gh release create "$TAG" out/* -R "$GITHUB_REPOSITORY" --verify-tag \
+              --title "selfchat-server ${TAG#v}" \
+              --notes-file docs/setup.md --generate-notes
+          fi
+
+  # Multi-arch image from the same binaries. A test build makes it without
+  # pushing.
+  docker:
+    name: Docker image
+    # After the release, so the :latest check sees it.
+    needs: [version, binaries, publish]
+    if: always() && needs.binaries.result == 'success' && (needs.publish.result == 'success' || needs.version.outputs.publish != 'true')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.version.outputs.ref }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          path: deploy/bin
+          merge-multiple: true
+      - name: Image tags
+        id: tags
+        env:
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if [ -z "$TAG" ]; then
+            echo "tags=ghcr.io/selfchat/server:test" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          tags="ghcr.io/selfchat/server:$TAG"
+          # :latest only for the newest v* tag, so publishing an older
+          # version again doesn't move it back.
+          newest=$(git ls-remote --tags --refs "https://github.com/$GITHUB_REPOSITORY" 'v*' \
+            | sed 's|.*refs/tags/||' | sort -V | tail -n 1)
+          if [ "$newest" = "$TAG" ]; then
+            tags="$tags,ghcr.io/selfchat/server:latest"
+          fi
+          echo "tags=$tags" >> "$GITHUB_OUTPUT"
+          echo "Publishing $tags"
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        if: needs.version.outputs.publish == 'true'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: deploy
+          file: deploy/Dockerfile.release
+          platforms: linux/amd64,linux/arm64
+          push: ${{ needs.version.outputs.publish == 'true' }}
+          tags: ${{ steps.tags.outputs.tags }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.description=selfchat mailbox server

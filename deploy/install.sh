@@ -1,7 +1,7 @@
 #!/bin/sh
 # selfchat-server installer: the one command the app shows.
 #
-#   curl -fsSL https://github.com/selfchat/mailbox-server-releases/releases/latest/download/install.sh | sh
+#   curl -fsSL https://github.com/selfchat/mailbox-server/releases/latest/download/install.sh | sh
 #
 # Detects the CPU, installs the binary and a systemd service, makes the
 # storage and backup keys, starts it and prints a pairing QR code. Run
@@ -10,7 +10,9 @@
 # command) the server pairs with the app by itself, with no QR code.
 set -eu
 
-REPO="selfchat/mailbox-server-releases"
+REPO="selfchat/mailbox-server"
+# Versions before 0.35.0 are here instead, tagged server-vX.Y.Z.
+OLD_REPO="selfchat/mailbox-server-releases"
 PREFIX="/usr/local/bin"
 
 # The key selfchat's releases are signed with (Ed25519). Every download is
@@ -40,16 +42,20 @@ if [ "$(id -u)" -ne 0 ]; then
 fi
 
 if [ -n "${SELFCHAT_VERSION:-}" ]; then
-  TAG="server-v${SELFCHAT_VERSION#v}"
+  VERSION="${SELFCHAT_VERSION#v}"
+  BASE="https://github.com/$REPO/releases/download/v$VERSION"
+  curl -fsSLI "$BASE/selfchat-server-$ARCH-linux" >/dev/null 2>&1 \
+    || BASE="https://github.com/$OLD_REPO/releases/download/server-v$VERSION"
 else
-  # This repository holds only server releases, so "latest" is the newest.
+  # This repository's releases are all server releases, so "latest" is the newest.
   TAG="$(curl -fsSL "https://api.github.com/repos/$REPO/releases/latest" \
-    | grep -o '"tag_name": *"server-v[^"]*"' | head -n 1 | sed 's/.*"\(server-v[^"]*\)"/\1/')"
+    | grep -o '"tag_name": *"v[^"]*"' | head -n 1 | sed 's/.*"\(v[^"]*\)"/\1/')"
   [ -n "$TAG" ] || fail "Couldn't find a selfchat-server release. Check your internet connection."
+  VERSION="${TAG#v}"
+  BASE="https://github.com/$REPO/releases/download/$TAG"
 fi
-BASE="https://github.com/$REPO/releases/download/$TAG"
 
-say "Downloading selfchat-server ${TAG#server-v} for $ARCH…"
+say "Downloading selfchat-server $VERSION for $ARCH…"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 printf '%s\n' "$SIGNING_KEY" > "$TMP/signing.pub"
