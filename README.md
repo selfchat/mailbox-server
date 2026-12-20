@@ -6,7 +6,10 @@ sealed envelopes under anonymous inboxes: it can't read them or tell who
 they're for. Anyone can run one, on a Raspberry Pi, a NAS or a rented
 server. Like all of selfchat, it's free and open source.
 
-Downloads (binaries, the installer and the Docker image) are in
+Downloads (binaries, the installer and the deploy files) are on the
+[releases page](https://github.com/selfchat/mailbox-server/releases/latest),
+and the Docker image is `ghcr.io/selfchat/server`. Versions before 0.35.0
+are in the archived
 [selfchat/mailbox-server-releases](https://github.com/selfchat/mailbox-server-releases).
 
 ## Status
@@ -126,7 +129,6 @@ Please don't open an issue: report it privately from the
 | [community-server](https://github.com/selfchat/community-server) | The community server |
 | [gif-relay](https://github.com/selfchat/gif-relay) | The GIF relay |
 | [website](https://github.com/selfchat/website) | The landing page and guides |
-| [client-releases](https://github.com/selfchat/client-releases), [mailbox-server-releases](https://github.com/selfchat/mailbox-server-releases), [community-server-releases](https://github.com/selfchat/community-server-releases) | Downloads, built from the source by GitHub Actions |
 
 ## Licence
 
