@@ -106,6 +106,9 @@ jobs:
         run: |
           sh deploy/install.sh > /dev/null
           systemctl is-active selfchat
+      - name: What went wrong
+        if: failure()
+        run: sudo journalctl -u selfchat --no-pager | tail -n 40
 
   # The static release binaries, ARM included, only when run by hand:
   # release.yml builds them for every tag. Tests cover the code on every
