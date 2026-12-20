@@ -110,8 +110,9 @@ app tries your friend's next mailbox. Choose `delete-oldest` to make room
 instead.
 
 The same limits can go in the config file (`/etc/selfchat/config.toml`, or
-`--config`). They're applied each time the server starts, over whatever
-the app set:
+`--config`). What's set there stays over whatever the app sets: the app's
+other changes still count, and leaving a total or per-person limit out means
+unlimited. Restart the server after editing the file:
 
 ```toml
 [mailbox]

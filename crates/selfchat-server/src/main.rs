@@ -491,9 +491,10 @@ async fn run(cli: &Cli, args: RunArgs) -> Result<()> {
         Err(e) => tracing::warn!(error = %e, "scheduled backups are off"),
     }
     if let Some(m) = config.mailbox {
-        let limits = m.limits(&node.limits().await?);
+        // From now on over every change too, so the app can't undo them.
+        node.set_config_limits(std::sync::Arc::new(move |current| m.limits(current)));
+        let limits = node.limits().await?;
         node.apply_command(&selfchat_proto::mailbox::OwnerCommand::SetLimits { limits }).await?;
-        node.set_limits_from_config(true);
         tracing::info!("applied the [mailbox] settings from the config file");
     }
 

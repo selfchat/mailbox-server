@@ -155,7 +155,7 @@ impl Node {
                     // Read, change and write back with no other change between.
                     let _step = self.inner.settings_lock.lock().await;
                     let mut s = self.stored_settings().await?.unwrap_or_default();
-                    s.limits = limits.clone();
+                    s.limits = self.with_config_limits(limits);
                     self.store_settings(&s).await?;
                 }
                 // Fewer backups kept takes effect straight away.

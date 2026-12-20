@@ -37,7 +37,7 @@ use rand::Rng;
 use selfchat_proto::api::{BackupInfo, MailboxItem};
 use selfchat_proto::envelope::{Envelope, Recipient};
 use selfchat_proto::identity::DeviceCert;
-use selfchat_proto::mailbox::MAX_BACKUPS_KEPT;
+use selfchat_proto::mailbox::{MailboxLimits, MAX_BACKUPS_KEPT};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use sqlx::{Row, SqlitePool};
 
@@ -251,8 +251,8 @@ struct Inner {
     share_gifs: std::sync::atomic::AtomicBool,
     /// The relay this server runs itself, if any.
     own_relay: std::sync::Mutex<Option<String>>,
-    /// The config file sets some limits, over what the app sets.
-    limits_from_config: std::sync::atomic::AtomicBool,
+    /// The limits the config file sets, put over what the app sets.
+    config_limits: std::sync::RwLock<Option<ConfigLimits>>,
     /// When each device (tag) was last woken for mail, in ms.
     last_wake: std::sync::Mutex<std::collections::HashMap<String, i64>>,
     /// Wake-ups for devices listening here: the owner (a tag) and why.
@@ -277,6 +277,9 @@ struct Inner {
     /// while a file is deleted.
     files_lock: tokio::sync::Mutex<()>,
 }
+
+/// Puts the config file's limits over the ones it's given.
+pub type ConfigLimits = Arc<dyn Fn(&MailboxLimits) -> MailboxLimits + Send + Sync>;
 
 fn valid_hash(hash: &str) -> bool {
     hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
@@ -319,7 +322,7 @@ impl Node {
                 backup_lock: Default::default(),
                 files_lock: Default::default(),
                 own_relay: Default::default(),
-                limits_from_config: Default::default(),
+                config_limits: Default::default(),
                 last_wake: Default::default(),
                 listeners: tokio::sync::broadcast::channel(64).0,
                 last_ring: Default::default(),
@@ -342,9 +345,19 @@ impl Node {
         &self.inner.cfg
     }
 
-    /// The config file set this server's limits ([`FEATURE_LIMITS_FROM_CONFIG`]).
-    pub fn set_limits_from_config(&self, on: bool) {
-        self.inner.limits_from_config.store(on, std::sync::atomic::Ordering::Relaxed);
+    /// The config file sets this server's limits
+    /// ([`FEATURE_LIMITS_FROM_CONFIG`]): from now on they're put over every
+    /// change to the limits, whether from the app or another mailbox server.
+    pub fn set_config_limits(&self, limits: ConfigLimits) {
+        *self.inner.config_limits.write().unwrap_or_else(|p| p.into_inner()) = Some(limits);
+    }
+
+    /// `limits` with the config file's over them.
+    pub(crate) fn with_config_limits(&self, limits: &MailboxLimits) -> MailboxLimits {
+        match self.inner.config_limits.read().unwrap_or_else(|p| p.into_inner()).as_ref() {
+            Some(over) => over(limits),
+            None => limits.clone(),
+        }
     }
 
     /// What this mailbox can do: [`FEATURES`], plus `"gifs"` and
@@ -363,7 +376,7 @@ impl Node {
         if cfg!(feature = "wake") {
             f.push(FEATURE_WAKE.into());
         }
-        if self.inner.limits_from_config.load(std::sync::atomic::Ordering::Relaxed) {
+        if self.inner.config_limits.read().unwrap_or_else(|p| p.into_inner()).is_some() {
             f.push(FEATURE_LIMITS_FROM_CONFIG.into());
         }
         if self.has_gifs() {

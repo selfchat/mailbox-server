@@ -245,3 +245,15 @@ async fn mail_stored_while_an_inbox_is_released_is_not_left_behind() {
         assert!(node.fetch_inbox(&bob.encode(), "bob-phone", 100).await.unwrap().is_empty());
     }
 }
+
+/// The config file's limits stay over what the app sets, with no restart.
+#[tokio::test]
+async fn the_app_cannot_undo_the_config_files_limits() {
+    let (_dir, node, _alice, _cert) = open(|_| {}).await;
+    node.set_config_limits(std::sync::Arc::new(|l| MailboxLimits { total_bytes: Some(1_000), ..l.clone() }));
+    let limits = MailboxLimits { total_bytes: None, per_inbox_bytes: Some(7), backups_kept: Some(5), ..Default::default() };
+    node.apply_command(&OwnerCommand::SetLimits { limits }).await.unwrap();
+    let kept = node.limits().await.unwrap();
+    assert_eq!(kept.total_bytes, Some(1_000), "set in the config file");
+    assert_eq!((kept.per_inbox_bytes, kept.backups_kept), (Some(7), Some(5)), "the rest is the app's");
+}
