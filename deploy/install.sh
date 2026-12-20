@@ -41,6 +41,19 @@ if [ "$(id -u)" -ne 0 ]; then
   SUDO="sudo"
 fi
 
+# Runs a command as the selfchat user. Root may have no sudo.
+as_selfchat() {
+  if [ -n "$SUDO" ]; then
+    sudo -u selfchat "$@"
+  elif command -v runuser >/dev/null 2>&1; then
+    runuser -u selfchat -- "$@"
+  elif command -v sudo >/dev/null 2>&1; then
+    sudo -u selfchat "$@"
+  else
+    fail "This needs runuser (from util-linux) or sudo. Install one and run this again."
+  fi
+}
+
 if [ -n "${SELFCHAT_VERSION:-}" ]; then
   VERSION="${SELFCHAT_VERSION#v}"
   BASE="https://github.com/$REPO/releases/download/v$VERSION"
@@ -80,7 +93,7 @@ fi
 # backups. They live outside the data folder, so a copy of
 # /var/lib/selfchat alone reveals nothing.
 $SUDO install -d -m 0700 -o selfchat -g selfchat /etc/selfchat
-$SUDO -u selfchat "$PREFIX/selfchat-server" --storage-key-file /etc/selfchat/storage.key init-key
+as_selfchat "$PREFIX/selfchat-server" --storage-key-file /etc/selfchat/storage.key init-key
 
 # The app's setup token, for the service to pick up. Once used it does
 # nothing, so it can stay.
@@ -111,5 +124,5 @@ if [ -n "${SELFCHAT_SETUP:-}" ]; then
   say "It's connecting to your app now. Keep the app open: it shows the server once they've paired."
 else
   say "Last step: pair it with your app."
-  $SUDO -u selfchat env SELFCHAT_DATA_DIR=/var/lib/selfchat "$PREFIX/selfchat-server" pair
+  as_selfchat env SELFCHAT_DATA_DIR=/var/lib/selfchat "$PREFIX/selfchat-server" pair
 fi

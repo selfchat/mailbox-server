@@ -87,6 +87,26 @@ jobs:
           done < needles.txt
           exit $found
 
+  # The installer, for real: it sets up the newest released server as root
+  # (as on most rented servers), then runs again as someone with sudo.
+  install:
+    name: Install script
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: As root
+        run: sudo sh deploy/install.sh > /dev/null
+      - name: It runs, as its own user
+        run: |
+          systemctl is-active selfchat
+          test "$(ps -o user= -C selfchat-server | tr -d ' ')" = selfchat
+          sudo test -s /etc/selfchat/storage.key
+      - name: Again, with sudo
+        run: |
+          sh deploy/install.sh > /dev/null
+          systemctl is-active selfchat
+
   # The static release binaries, ARM included, only when run by hand:
   # release.yml builds them for every tag. Tests cover the code on every
   # pull request.
