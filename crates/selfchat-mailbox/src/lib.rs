@@ -29,7 +29,7 @@ pub mod sync;
 pub mod vault;
 pub mod wake;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -287,6 +287,23 @@ struct Inner {
 /// Puts the config file's limits over the ones it's given.
 pub type ConfigLimits = Arc<dyn Fn(&MailboxLimits) -> MailboxLimits + Send + Sync>;
 
+/// Waits for any other process that's opening this data folder, and makes
+/// others wait until it's dropped. The installer pairs as the service starts
+/// for the first time: both would set up the new database, and one would
+/// fail. Where files can't be locked, it goes on without.
+async fn setup_lock(data_dir: &Path) -> Option<std::fs::File> {
+    let path = data_dir.join("setup.lock");
+    tokio::task::spawn_blocking(move || {
+        let file = std::fs::File::options().create(true).truncate(false).write(true).open(path)?;
+        file.lock()?;
+        Ok::<_, std::io::Error>(file)
+    })
+    .await
+    .ok()?
+    .inspect_err(|e| tracing::debug!(error = %e, "couldn't lock the data folder while opening it"))
+    .ok()
+}
+
 fn valid_hash(hash: &str) -> bool {
     hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
@@ -295,6 +312,8 @@ impl Node {
     pub async fn open(cfg: NodeConfig) -> Result<Self> {
         tokio::fs::create_dir_all(cfg.data_dir.join("blobs")).await?;
         tokio::fs::create_dir_all(cfg.data_dir.join("backups")).await?;
+        // Until it's open: another process may be opening it too.
+        let _setup = setup_lock(&cfg.data_dir).await;
         let opts = SqliteConnectOptions::new()
             .filename(cfg.data_dir.join("node.db"))
             .create_if_missing(true)

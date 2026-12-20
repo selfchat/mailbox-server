@@ -352,3 +352,20 @@ async fn the_app_cannot_undo_the_config_files_limits() {
     assert_eq!(kept.total_bytes, Some(1_000), "set in the config file");
     assert_eq!((kept.per_inbox_bytes, kept.backups_kept), (Some(7), Some(5)), "the rest is the app's");
 }
+
+/// The service's first start and the installer's pairing open a new data
+/// folder at the same moment: both must work.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_new_data_folder_can_be_opened_by_several_at_once() {
+    for round in 0..5 {
+        let dir = tempfile::tempdir().unwrap();
+        let mut opening = JoinSet::new();
+        for _ in 0..6 {
+            let cfg = selfchat_mailbox::NodeConfig::new(dir.path());
+            opening.spawn(async move { selfchat_mailbox::Node::open(cfg).await.map(|_| ()) });
+        }
+        while let Some(opened) = opening.join_next().await {
+            assert!(opened.unwrap().is_ok(), "round {round}");
+        }
+    }
+}

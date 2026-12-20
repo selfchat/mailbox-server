@@ -99,7 +99,9 @@ jobs:
         run: sudo sh deploy/install.sh > /dev/null
       - name: It runs, as its own user
         run: |
-          systemctl is-active selfchat
+          # Servers up to 0.35.0 may start twice: pairing while they set up
+          # their database could stop them the first time.
+          timeout 30 sh -c 'until systemctl is-active selfchat; do sleep 1; done'
           test "$(ps -o user= -C selfchat-server | tr -d ' ')" = selfchat
           sudo test -s /etc/selfchat/storage.key
       - name: Again, with sudo
