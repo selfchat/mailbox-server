@@ -39,7 +39,7 @@ the two differ, this file wins for agents.
   done (an app issue that needs server work, or the other way round), mark
   it "blocked by" that issue with GitHub's issue dependencies.
 - **Don't merge pull requests.** A person merges them by hand (in selfchat/client,
-  merging also publishes a release). Push your commits, make sure CI passes,
+  merging also tags a version). Push your commits, make sure CI passes,
   fix failures on the branch, and say the pull request is ready.
 - Exception: a `selfchat-proto` change needs its own selfchat/proto pull
   request first, then a tag. The pull requests in the repositories that use
@@ -48,9 +48,11 @@ the two differ, this file wins for agents.
 
 ## Releases (selfchat/client)
 
-- Merging a pull request into `main` publishes a release. Don't run
-  `pnpm release` after merging, and don't open several pull requests for
-  one request: each merge is its own release.
+- Merging a pull request into `main` only tags a version. Nobody gets it
+  until a release is published.
+- **Publish a release only when someone asks for one:** `pnpm release`
+  publishes the newest tag, with the notes of every tag since the last
+  published release. Never run it after a merge on your own.
 - Every pull request description needs a `## Release notes` section:
   short bullets for people who use the app, in plain words, no internal
   names. For example: "- You can set a profile picture in Settings".
