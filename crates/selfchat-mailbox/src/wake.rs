@@ -59,8 +59,10 @@ impl Node {
     }
 
     pub(crate) async fn store_wake(&self, device_tag: &str, target: &WakeTarget) -> Result<()> {
+        // Only while the device is still here: not once it's forgotten.
         sqlx::query(
-            "INSERT INTO wake_targets (device, target, updated_at) VALUES (?, ?, ?)
+            "INSERT INTO wake_targets (device, target, updated_at)
+             SELECT ?1, ?2, ?3 WHERE EXISTS (SELECT 1 FROM devices WHERE tag = ?1)
              ON CONFLICT(device) DO UPDATE SET target = excluded.target, updated_at = excluded.updated_at",
         )
         .bind(device_tag)
@@ -73,12 +75,17 @@ impl Node {
 
     /// Where `device` (an id) is woken, if it has a target.
     pub async fn wake_target(&self, device: &str) -> Result<Option<WakeTarget>> {
-        self.wake_target_of(&self.device_tag(device)).await
+        Ok(self.wake_target_of(&self.device_tag(device)).await?.map(|(target, _)| target))
     }
 
-    async fn wake_target_of(&self, tag: &str) -> Result<Option<WakeTarget>> {
+    /// The wake target of a device (a tag), and as it's stored: sealed
+    /// afresh each time, so it says whether the target was set again since.
+    async fn wake_target_of(&self, tag: &str) -> Result<Option<(WakeTarget, Vec<u8>)>> {
         match sqlx::query("SELECT target FROM wake_targets WHERE device = ?").bind(tag).fetch_optional(self.db()).await? {
-            Some(r) => Ok(Some(self.vault().open_json(&r.get::<Vec<u8>, _>(0))?)),
+            Some(r) => {
+                let stored: Vec<u8> = r.get(0);
+                Ok(Some((self.vault().open_json(&stored)?, stored)))
+            }
             None => Ok(None),
         }
     }
@@ -156,14 +163,19 @@ impl Node {
                 }
                 last.insert(tag.clone(), now);
             }
-            let Some(target) = self.wake_target_of(&tag).await? else { continue };
+            let Some((target, stored)) = self.wake_target_of(&tag).await? else { continue };
             let node = self.clone();
             tokio::spawn(async move {
                 match node.send_wake(&target, kind).await {
                     Sent::Ok => {}
                     Sent::Gone => {
                         tracing::info!("a phone's wake target is gone; forgot it");
-                        let _ = sqlx::query("DELETE FROM wake_targets WHERE device = ?").bind(&tag).execute(node.db()).await;
+                        // Only that one: the phone may have set a new one meanwhile.
+                        let _ = sqlx::query("DELETE FROM wake_targets WHERE device = ? AND target = ?")
+                            .bind(&tag)
+                            .bind(&stored)
+                            .execute(node.db())
+                            .await;
                     }
                     Sent::Failed => tracing::warn!("couldn't wake a phone"),
                 }
@@ -379,6 +391,49 @@ mod tests {
         node.wake_owner_devices(&owner, WakeKind::Mail).await.unwrap();
         settle().await;
         assert!(node.wake_target(&phone).await.unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn a_target_set_while_a_push_to_the_old_one_fails_is_kept() {
+        // The old target's service answers "gone" only after the phone has
+        // set its new one.
+        let (asked, was_asked) = tokio::sync::oneshot::channel::<()>();
+        let (answer, may_answer) = tokio::sync::oneshot::channel::<()>();
+        let gates = Arc::new(tokio::sync::Mutex::new(Some((asked, may_answer))));
+        let app = axum::Router::new().fallback(axum::routing::post(move || {
+            let gates = gates.clone();
+            async move {
+                if let Some((asked, may_answer)) = gates.lock().await.take() {
+                    let _ = asked.send(());
+                    let _ = may_answer.await;
+                }
+                axum::http::StatusCode::GONE
+            }
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let (node, _d) = node(0, true).await;
+        let (_w, owner, phone) = pair(&node).await;
+        node.store_wake(&node.device_tag(&phone), &relay(&url)).await.unwrap();
+        node.wake_owner_devices(&owner, WakeKind::Mail).await.unwrap();
+        was_asked.await.unwrap();
+        let new = WakeTarget::UnifiedPush { endpoint: "https://push.example.com/new".into() };
+        node.set_wake(Some(&owner), &phone, Some(&new)).await.unwrap();
+        answer.send(()).unwrap();
+        settle().await;
+        assert_eq!(node.wake_target(&phone).await.unwrap(), Some(new));
+    }
+
+    #[tokio::test]
+    async fn a_forgotten_device_gets_no_target() {
+        let (node, _d) = node(0, true).await;
+        let (_w, _owner, phone) = pair(&node).await;
+        node.unpair(&phone).await.unwrap();
+        // As if its request had passed the check just before.
+        node.store_wake(&node.device_tag(&phone), &relay("https://push.example.com")).await.unwrap();
+        assert_eq!(node.wake_target(&phone).await.unwrap(), None);
     }
 
     #[tokio::test]

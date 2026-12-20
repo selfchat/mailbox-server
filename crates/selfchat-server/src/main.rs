@@ -15,6 +15,7 @@
 
 mod backup;
 mod mailbox;
+mod metrics;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -186,6 +187,12 @@ struct RunArgs {
     relay_http_port: u16,
     #[arg(long, env = "SELFCHAT_RELAY_HTTPS_PORT", default_value_t = 443)]
     relay_https_port: u16,
+
+    /// Also answer Prometheus on this address, at /metrics: how much is
+    /// stored and waiting, never whose. Off unless set. Anyone who can reach
+    /// the address can read it, so use a private one, like 127.0.0.1:9480.
+    #[arg(long, env = "SELFCHAT_METRICS_LISTEN", value_parser = metrics::parse_listen)]
+    metrics_listen: Option<metrics::Listen>,
 }
 
 /// The relay's own traffic limit for each connected app, so one can't use
@@ -400,6 +407,7 @@ async fn main() -> Result<()> {
         relay_contact: std::env::var("SELFCHAT_RELAY_CONTACT").ok(),
         relay_http_port: std::env::var("SELFCHAT_RELAY_HTTP_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(80),
         relay_https_port: std::env::var("SELFCHAT_RELAY_HTTPS_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(443),
+        metrics_listen: std::env::var("SELFCHAT_METRICS_LISTEN").ok().map(|a| metrics::parse_listen(&a)).transpose().map_err(anyhow::Error::msg)?,
     }));
     match command {
         Command::Run(args) => run(&cli, args).await,
@@ -491,9 +499,10 @@ async fn run(cli: &Cli, args: RunArgs) -> Result<()> {
         Err(e) => tracing::warn!(error = %e, "scheduled backups are off"),
     }
     if let Some(m) = config.mailbox {
-        let limits = m.limits(&node.limits().await?);
+        // From now on over every change too, so the app can't undo them.
+        node.set_config_limits(std::sync::Arc::new(move |current| m.limits(current)));
+        let limits = node.limits().await?;
         node.apply_command(&selfchat_proto::mailbox::OwnerCommand::SetLimits { limits }).await?;
-        node.set_limits_from_config(true);
         tracing::info!("applied the [mailbox] settings from the config file");
     }
 
@@ -557,6 +566,10 @@ async fn run(cli: &Cli, args: RunArgs) -> Result<()> {
     };
     if iroh.is_none() && !cli.open_sign_up && !node.is_paired().await? {
         tracing::info!("Not paired yet. Run `selfchat-server pair` and scan the QR code in the app.");
+    }
+
+    if let Some(addr) = args.metrics_listen.and_then(|l| l.0) {
+        metrics::serve(node.clone(), addr).await?;
     }
 
     // Spans name the method only: paths carry file hashes, and logs never

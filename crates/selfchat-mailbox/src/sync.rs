@@ -248,8 +248,9 @@ impl Node {
         {
             let _step = self.inner.settings_lock.lock().await;
             let mut mine = self.stored_settings().await?.unwrap_or_default();
-            if mine.limits != theirs.limits {
-                mine.limits = theirs.limits.clone();
+            let limits = self.with_config_limits(&theirs.limits);
+            if mine.limits != limits {
+                mine.limits = limits;
                 self.store_settings(&mine).await?;
             }
         }

@@ -110,8 +110,9 @@ app tries your friend's next mailbox. Choose `delete-oldest` to make room
 instead.
 
 The same limits can go in the config file (`/etc/selfchat/config.toml`, or
-`--config`). They're applied each time the server starts, over whatever
-the app set:
+`--config`). What's set there stays over whatever the app sets: the app's
+other changes still count, and leaving a total or per-person limit out means
+unlimited. Restart the server after editing the file:
 
 ```toml
 [mailbox]
@@ -180,6 +181,31 @@ everything from the others.
 Files you sent aren't copied between mailbox servers; your friends fetch them
 from whichever one has them, or from your devices.
 
+## Metrics
+
+The server can answer [Prometheus](https://prometheus.io) with how much it
+holds: messages waiting, files, backups, devices and disk space. Never whose,
+or which. It's off until you choose an address for it:
+
+```sh
+selfchat-server run --metrics-listen 127.0.0.1:9480
+```
+
+The numbers are then at `http://127.0.0.1:9480/metrics`. There's no password
+on that address, so keep it to this machine or your own network. In
+Prometheus:
+
+```yaml
+scrape_configs:
+  - job_name: selfchat
+    static_configs:
+      - targets: ["127.0.0.1:9480"]
+```
+
+[deploy/grafana-dashboard.json](../deploy/grafana-dashboard.json) is an example
+dashboard: in Grafana, choose **Dashboards › New › Import**, then your
+Prometheus.
+
 ## Limits on strangers
 
 Anyone may leave mail for you (envelopes don't say who sent them), so the
@@ -198,6 +224,7 @@ Every setting has a default. Flags and environment variables:
 | --- | --- | --- |
 | `--data-dir` | `SELFCHAT_DATA_DIR` | `/var/lib/selfchat` |
 | `--listen` | `SELFCHAT_LISTEN` | `0.0.0.0:7480` |
+| `--metrics-listen` | `SELFCHAT_METRICS_LISTEN` | off |
 | `--mode` | `SELFCHAT_MODE` | `mailbox` (`community` and `both` come with community servers) |
 | `--max-file-mb` | `SELFCHAT_MAX_FILE_MB` | `2048` |
 | `--public-url` (pair) | `SELFCHAT_PUBLIC_URL` | `http://localhost:7480` |

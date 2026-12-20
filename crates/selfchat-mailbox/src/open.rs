@@ -27,7 +27,7 @@ pub const OPEN_CODE: &str = "JOIN";
 /// The puzzle's difficulty: a few million hashes, a second or so of work.
 pub const WORK_BITS: u32 = 22;
 /// Devices one person may have here, and inboxes they may hold mail for.
-const MAX_DEVICES: i64 = 32;
+pub(crate) const MAX_DEVICES: i64 = 32;
 const MAX_INBOXES: i64 = 200;
 
 /// How an open server treats the people who join it.
