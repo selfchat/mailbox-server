@@ -276,6 +276,12 @@ struct Inner {
     /// Held while a file's owner quota is checked and the file is kept, and
     /// while a file is deleted.
     files_lock: tokio::sync::Mutex<()>,
+    /// Held while whose an inbox is gets checked and the inbox is then held,
+    /// released or cleared.
+    inbox_lock: tokio::sync::Mutex<()>,
+    /// On an open server, held from checking someone's room to filling it:
+    /// mail, files and backups share it. Taken after the locks above.
+    room_lock: tokio::sync::Mutex<()>,
 }
 
 /// Puts the config file's limits over the ones it's given.
@@ -321,6 +327,8 @@ impl Node {
                 upload_lock: Default::default(),
                 backup_lock: Default::default(),
                 files_lock: Default::default(),
+                inbox_lock: Default::default(),
+                room_lock: Default::default(),
                 own_relay: Default::default(),
                 config_limits: Default::default(),
                 last_wake: Default::default(),
@@ -357,6 +365,15 @@ impl Node {
         match self.inner.config_limits.read().unwrap_or_else(|p| p.into_inner()).as_ref() {
             Some(over) => over(limits),
             None => limits.clone(),
+        }
+    }
+
+    /// Held from checking someone's room to filling it. None where there's
+    /// no shared room to check.
+    pub(crate) async fn room_step(&self) -> Option<tokio::sync::MutexGuard<'_, ()>> {
+        match self.open_sign_up() {
+            Some(_) => Some(self.inner.room_lock.lock().await),
+            None => None,
         }
     }
 
@@ -617,11 +634,13 @@ impl Node {
         if sqlx::query("SELECT 1 FROM owners WHERE tag = ?").bind(&tag).fetch_optional(&mut *tx).await?.is_none() {
             return Err(NodeError::NoRoomForPeople);
         }
-        self.upsert_device(&mut tx, cert, now).await?;
         sqlx::query("DELETE FROM revoked_devices WHERE tag = ?")
             .bind(self.device_tag(&cert.device))
             .execute(&mut *tx)
             .await?;
+        if !self.upsert_device(&mut tx, cert, now).await? {
+            return Err(NodeError::Full);
+        }
         tx.commit().await?;
         tracing::info!("paired a device");
         Ok(cert.identity.clone())
@@ -659,7 +678,10 @@ impl Node {
         }
         self.device_fits(&self.owner_tag(&cert.identity), &self.device_tag(&cert.device)).await?;
         let mut conn = self.db().acquire().await?;
-        self.upsert_device(&mut conn, cert, now_ms()).await?;
+        // Forgotten, or the owner moved to a new key, since the checks.
+        if !self.upsert_device(&mut conn, cert, now_ms()).await? {
+            return Err(NodeError::NotPaired);
+        }
         Ok(cert.identity.clone())
     }
 
@@ -701,19 +723,29 @@ impl Node {
         Ok(())
     }
 
-    async fn upsert_device(&self, conn: &mut sqlx::SqliteConnection, cert: &DeviceCert, now: i64) -> Result<()> {
-        sqlx::query(
-            "INSERT INTO devices (tag, owner, cert, first_seen, last_seen) VALUES (?, ?, ?, ?, ?)
+    /// Adds or refreshes a device, and says whether it did: only while its
+    /// identity is an owner, it isn't forgotten and there's room for it, all
+    /// in the statement that adds it. Otherwise a device forgotten a moment
+    /// ago could come back, and mail would wait for it for good.
+    async fn upsert_device(&self, conn: &mut sqlx::SqliteConnection, cert: &DeviceCert, now: i64) -> Result<bool> {
+        let most = self.open_sign_up().map_or(i64::MAX, |_| open::MAX_DEVICES);
+        let kept = sqlx::query(
+            "INSERT INTO devices (tag, owner, cert, first_seen, last_seen)
+             SELECT ?1, ?2, ?3, ?4, ?4
+             WHERE EXISTS (SELECT 1 FROM owners WHERE tag = ?2)
+               AND NOT EXISTS (SELECT 1 FROM revoked_devices WHERE tag = ?1)
+               AND (EXISTS (SELECT 1 FROM devices WHERE tag = ?1 AND owner = ?2)
+                    OR (SELECT COUNT(*) FROM devices WHERE owner = ?2) < ?5)
              ON CONFLICT(tag) DO UPDATE SET last_seen = excluded.last_seen, owner = excluded.owner, cert = excluded.cert",
         )
         .bind(self.device_tag(&cert.device))
         .bind(self.owner_tag(&cert.identity))
         .bind(self.vault().seal_json(cert))
         .bind(now)
-        .bind(now)
+        .bind(most)
         .execute(conn)
         .await?;
-        Ok(())
+        Ok(kept.rows_affected() > 0)
     }
 
     // Key packages -----------------------------------------------------------
@@ -860,6 +892,7 @@ impl Node {
     pub(crate) async fn store_mail(&self, env: &Envelope, id: &str, received_at: i64, ignore_duplicate: bool) -> Result<String> {
         let json = serde_json::to_string(env).expect("envelope serializes");
         let _step = self.inner.mail_lock.lock().await;
+        let _room = self.room_step().await;
         let slot = self.slot_with_room(env, json.len() as u64).await?;
         let stored = sqlx::query(
             "INSERT OR IGNORE INTO mail (id, slot, envelope, size, received_at)
@@ -1156,6 +1189,9 @@ impl Node {
     }
 
     async fn drop_blob_if_done(&self, tag: &str) -> Result<()> {
+        // Checked and deleted in one step, so a file that was dropped and
+        // uploaded again in between stays.
+        let _step = self.inner.files_lock.lock().await;
         let done = sqlx::query(
             "SELECT 1 FROM blobs b WHERE b.tag = ?1 AND b.recipients IS NOT NULL
                AND (SELECT COUNT(*) FROM blob_reads r WHERE r.blob = b.tag) >= b.recipients",
@@ -1164,13 +1200,18 @@ impl Node {
         .fetch_optional(self.db())
         .await?;
         if done.is_some() {
-            self.drop_blob_tag(tag).await?;
+            self.drop_blob_locked(tag).await?;
         }
         Ok(())
     }
 
     async fn drop_blob_tag(&self, tag: &str) -> Result<()> {
         let _step = self.inner.files_lock.lock().await;
+        self.drop_blob_locked(tag).await
+    }
+
+    /// Deletes a file. The caller holds `files_lock`.
+    async fn drop_blob_locked(&self, tag: &str) -> Result<()> {
         remove_if_exists(&self.blob_path(tag)).await?;
         sqlx::query("DELETE FROM blobs WHERE tag = ?").bind(tag).execute(self.db()).await?;
         Ok(())
@@ -1277,6 +1318,7 @@ impl Node {
     async fn keep_backup(&self, identity: &str, tmp: &std::path::Path, size: u64) -> Result<BackupInfo> {
         let kept = async {
             let _step = self.inner.backup_lock.lock().await;
+            let _room = self.room_step().await;
             let (owner, info) = self.next_backup(identity, size).await?;
             // The ones this pushes out make room for it.
             let going = self.backup_bytes_replaced(&owner).await?;
@@ -1557,6 +1599,7 @@ impl BlobWriter {
         // step with keeping it: files uploaded at once each saw the same
         // free space when they started.
         let _step = self.node.inner.files_lock.lock().await;
+        let _room = self.node.room_step().await;
         let others: i64 = sqlx::query("SELECT COALESCE(SUM(size), 0) FROM blobs WHERE owner = ? AND tag != ?")
             .bind(&self.owner)
             .bind(&self.tag)

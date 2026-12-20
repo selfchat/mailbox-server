@@ -246,6 +246,101 @@ async fn mail_stored_while_an_inbox_is_released_is_not_left_behind() {
     }
 }
 
+/// A device forgotten while its requests are arriving stays forgotten:
+/// otherwise mail waits for it for good.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_device_forgotten_while_it_asks_does_not_come_back() {
+    let (_dir, node, alice, _cert) = open(|_| {}).await;
+    for round in 0..15 {
+        let tablet = alice.identity().certify(&DeviceKey::generate(), now_ms());
+        node.authorize(&tablet).await.unwrap();
+        let asking = all(
+            (0..24)
+                .map(|_| {
+                    let (node, tablet) = (node.clone(), tablet.clone());
+                    async move { node.authorize(&tablet).await }
+                })
+                .collect(),
+        );
+        let (_, forgot) = tokio::join!(asking, node.unpair(&tablet.device));
+        forgot.unwrap();
+        let devices = node.status_local().await.unwrap().devices;
+        assert!(devices.iter().all(|d| d.device != tablet.device), "round {round}: it came back");
+    }
+}
+
+/// On an open server everything someone keeps shares one room, so a file, a
+/// backup and mail arriving together can't each take the last of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn mail_files_and_backups_at_once_stay_in_the_room() {
+    for round in 0..10 {
+        let room = 5_000;
+        let (_dir, node, alice, cert) = open(|c| {
+            c.open = Some(selfchat_mailbox::open::OpenSignUp { room_bytes: room, ..Default::default() });
+            c.backups_kept = 1;
+        })
+        .await;
+        let identity = alice.identity().id();
+        let mail = Envelope::new(&identity, &[1; 2_000], now_ms()).unwrap();
+        let mut set = JoinSet::new();
+        for i in 0..12u8 {
+            let (node, who, mail) = (node.clone(), cert.identity.clone(), mail.clone());
+            set.spawn(async move {
+                match i % 3 {
+                    0 => node.deposit(&mail).await.is_ok(),
+                    1 => node.put_backup(&who, &vec![i; 3_000]).await.is_ok(),
+                    _ => {
+                        let bytes = vec![i; 3_000];
+                        let hash = blake3::hash(&bytes).to_hex().to_string();
+                        node.put_blob_part(&who, &hash, 0, &bytes, bytes.len() as u64).await.is_ok()
+                    }
+                }
+            });
+        }
+        while set.join_next().await.is_some() {}
+        let s = node.status(&cert).await.unwrap();
+        let used = s.mail_bytes + s.file_bytes + s.backup_bytes;
+        assert!(used > 0 && used <= room, "round {round}: {used} of {room}");
+    }
+}
+
+/// Two people holding, releasing and holding the same inbox at once: nobody
+/// changes or releases one that's someone else's by then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_inbox_is_only_ever_changed_by_whose_it_is() {
+    let (_dir, node, alice, _cert) = open(|c| c.more_owners = true).await;
+    let bob = RecoveryWords::generate();
+    let mut people = Vec::new();
+    for words in [&alice, &bob] {
+        let key = DeviceKey::generate();
+        let cert = words.identity().certify(&key, now_ms());
+        node.pair(&node.new_pairing_code().await.unwrap(), &cert).await.unwrap();
+        people.push((key, cert));
+    }
+    let id = node.node_id().await.unwrap();
+    let inbox = bobs_inbox(&node).await;
+    let sign = |who: usize, cmd: &OwnerCommand, at: i64| selfchat_proto::mailbox::SignedCommand::sign(&people[who].0, &people[who].1, &id, cmd, at);
+    let start = now_ms() - 10_000;
+    for round in 0..25i64 {
+        let at = start + round * 10;
+        let hold = OwnerCommand::Hold { rule: InboxRule { inbox: inbox.id(), limit_bytes: None, keep: None } };
+        let release = OwnerCommand::Release { inbox: inbox.id() };
+        node.owner_command(&sign(0, &hold, at)).await.unwrap();
+        // Alice lets go of it twice while Bob takes it.
+        let (first, bobs) = (sign(0, &release, at + 1), sign(1, &hold, at + 1));
+        let again = sign(0, &release, at + 2);
+        let alices = async {
+            let _ = node.owner_command(&first).await;
+            node.owner_command(&again).await
+        };
+        let (_, held) = tokio::join!(alices, node.owner_command(&bobs));
+        let bob_has_it = node.mailbox_status(&people[1].1).await.unwrap().inboxes.len() == 1;
+        assert_eq!(bob_has_it, held.is_ok(), "round {round}");
+        let _ = node.owner_command(&sign(1, &release, at + 3)).await;
+        let _ = node.owner_command(&sign(0, &release, at + 3)).await;
+    }
+}
+
 /// The config file's limits stay over what the app sets, with no restart.
 #[tokio::test]
 async fn the_app_cannot_undo_the_config_files_limits() {

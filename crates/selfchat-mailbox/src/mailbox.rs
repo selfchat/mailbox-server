@@ -136,6 +136,7 @@ impl Node {
             OwnerCommand::Hold { rule } => self.hold(owner, rule).await,
             OwnerCommand::Release { inbox } => {
                 let slot = self.inbox_slot(inbox);
+                let _step = self.inner.inbox_lock.lock().await;
                 self.require_own_inbox(owner, &slot).await?;
                 // One step: a deposit can't land between the two deletes.
                 let mut tx = self.db().begin().await?;
@@ -146,6 +147,7 @@ impl Node {
             }
             OwnerCommand::Clear { inbox } => {
                 let slot = self.inbox_slot(inbox);
+                let _step = self.inner.inbox_lock.lock().await;
                 self.require_own_inbox(owner, &slot).await?;
                 sqlx::query("DELETE FROM mail WHERE slot = ?").bind(&slot).execute(self.db()).await?;
                 Ok(())
@@ -244,6 +246,7 @@ impl Node {
             return Err(NodeError::Proto(selfchat_proto::Error::BadEnvelope));
         }
         let slot = self.inbox_slot(&rule.inbox);
+        let _step = self.inner.inbox_lock.lock().await;
         // Someone else already holds mail for this inbox here: theirs stays.
         self.require_own_inbox(owner, &slot).await?;
         if let Some(owner) = owner {
