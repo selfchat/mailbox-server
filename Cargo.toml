@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.35.0"
+version = "0.36.0"
 edition = "2021"
 rust-version = "1.94"
 license = "AGPL-3.0-or-later"
@@ -11,7 +11,7 @@ repository = "https://github.com/selfchat/mailbox-server"
 
 [workspace.dependencies]
 # The shared protocol, from selfchat/proto (see CONTRIBUTING.md). This is
-selfchat-proto = { git = "https://github.com/selfchat/proto", tag = "v0.40.0" }
+selfchat-proto = { git = "https://github.com/selfchat/proto", tag = "v0.45.0" }
 selfchat-mailbox = { path = "crates/selfchat-mailbox" }
 
 anyhow = "1"

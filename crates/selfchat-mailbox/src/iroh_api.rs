@@ -521,6 +521,12 @@ pub async fn handle(node: &Node, remote: &str, req: MailboxRequest) -> MailboxRe
                 let (data, total) = node.gif_part_for(&key, &id, preview, offset, node::PART_BYTES).await?;
                 MailboxResponse::Part { data: selfchat_proto::dm::encode_bytes(&data), total, updated_at: None }
             }
+            // No certificate: a new device asks before it has an account, and
+            // only the passkey gives the id.
+            MailboxRequest::GetLockedWords { id } => {
+                node.allow(Action::LockedWords, remote)?;
+                MailboxResponse::LockedWords { words: node.locked_words(&id).await? }
+            }
             // Only on a stream of its own, which `serve` holds open.
             MailboxRequest::Listen { .. } => return Err(NodeError::Unsupported),
             MailboxRequest::SyncBackup { identity, at, offset } => {

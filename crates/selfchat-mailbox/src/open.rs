@@ -177,6 +177,7 @@ impl Node {
             "DELETE FROM mail WHERE slot = ?1 OR slot IN (SELECT slot FROM inboxes WHERE owner = ?1)",
             "DELETE FROM inboxes WHERE owner = ?1",
             "DELETE FROM wake_targets WHERE device IN (SELECT tag FROM devices WHERE owner = ?1)",
+            "DELETE FROM locked_words WHERE owner = ?1",
             "DELETE FROM devices WHERE owner = ?1",
             "DELETE FROM owners WHERE tag = ?1",
         ] {

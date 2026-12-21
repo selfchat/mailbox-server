@@ -149,11 +149,13 @@ if an applied file has changed.
   been merged.** Mailbox servers that already applied it would stop
   starting, and ones that didn't would end up with a different schema.
 - Always add a new file at the end, with the next number:
-  `0009_what_it_does.sql`.
+  `0011_what_it_does.sql`.
 - Steps only add (`CREATE TABLE`, `ALTER TABLE ... ADD COLUMN`). A new
   column needs a default or must allow NULL, so existing rows still read.
 - Two branches adding a file with the same number: whichever merges
   second renumbers its file to the next free one.
+- `every_past_version_upgrades_to_the_whole_schema` (`tests/upgrades.rs`)
+  opens a data folder from every past version. Keep it passing.
 - Run `cargo test -p selfchat-mailbox` after any change.
 
 ## Checks before you push

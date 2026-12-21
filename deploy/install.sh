@@ -61,8 +61,10 @@ if [ -n "${SELFCHAT_VERSION:-}" ]; then
     || BASE="https://github.com/$OLD_REPO/releases/download/server-v$VERSION"
 else
   # This repository's releases are all server releases, so "latest" is the newest.
-  TAG="$(curl -fsSL "https://api.github.com/repos/$REPO/releases/latest" \
-    | grep -o '"tag_name": *"v[^"]*"' | head -n 1 | sed 's/.*"\(v[^"]*\)"/\1/')"
+  # Read from where that link leads: GitHub's API allows only 60 requests an
+  # hour per internet connection, shared with everyone else on it.
+  TAG="$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/$REPO/releases/latest" \
+    | sed -n 's|.*/releases/tag/\(v[0-9][0-9.]*\)$|\1|p')"
   [ -n "$TAG" ] || fail "Couldn't find a selfchat-server release. Check your internet connection."
   VERSION="${TAG#v}"
   BASE="https://github.com/$REPO/releases/download/$TAG"

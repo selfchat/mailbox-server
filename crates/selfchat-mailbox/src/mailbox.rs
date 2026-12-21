@@ -176,6 +176,8 @@ impl Node {
             OwnerCommand::SetName { name } => self.set_name(name.as_deref()).await,
             OwnerCommand::ShareGifs { on } => self.set_share_gifs(*on).await,
             OwnerCommand::SetWake { device, wake } => self.set_wake(owner, device, wake.as_ref()).await,
+            OwnerCommand::KeepLockedWords { words } => self.keep_locked_words(owner, words).await,
+            OwnerCommand::DropLockedWords { id } => self.drop_locked_words(owner, id).await,
         }
     }
 

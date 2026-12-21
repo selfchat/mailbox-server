@@ -39,7 +39,7 @@ impl From<NodeError> for ApiError {
             NodeError::NotPaired => StatusCode::FORBIDDEN,
             NodeError::BadCert => StatusCode::UNAUTHORIZED,
             NodeError::UnknownRecipient | NodeError::NotHeld => StatusCode::NOT_FOUND,
-            NodeError::Replayed => StatusCode::CONFLICT,
+            NodeError::Replayed | NodeError::TooManyPasskeys => StatusCode::CONFLICT,
             NodeError::RateLimited => StatusCode::TOO_MANY_REQUESTS,
             NodeError::NotAllowed => StatusCode::FORBIDDEN,
             NodeError::Auth(_) => StatusCode::UNAUTHORIZED,

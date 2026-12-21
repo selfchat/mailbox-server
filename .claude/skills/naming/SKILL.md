@@ -65,6 +65,8 @@ code that needs it.
 | **friend recovery** | Friends you choose each keep a **piece** of your recovery words; enough of them together can help you back in. | `recovery`, `FriendRecovery` | social recovery, guardians, trusted contacts |
 | **piece** | One friend's part of your recovery words, in friend recovery. It opens nothing on its own. | `Share` | share (on screen), shard, fragment, key part |
 | **help link** | What a new device shows so friends can send it their pieces (`selfchat://help/…`). | `HelpRequest` | recovery link, invite |
+| **passkey** | A way back into your account that you unlock with your face, fingerprint or PIN. Your password manager keeps it. | `passkey` | security key, biometric login |
+| **locked copy** | Your recovery words, locked with a passkey's secret and kept on your mailbox servers. They can't open it. | `LockedWords` | escrow, encrypted seed, key backup |
 | **help code** | The short code a friend compares with you, in person or on a call, before helping. | `HelpRequest::code` | safety code (that's between two friends), PIN, verification code |
 | **app lock** | Your PIN, or the computer's own unlock, to open selfchat on this device. | `AppLock`, `lock` | passcode, screen lock, password |
 | **the computer's own unlock** | What unlocks the app lock instead of the PIN, by its own name: **Windows Hello**, **Touch ID**, **your Mac's password**, **your computer's password** (Linux). | `system_unlock`, `hello` (old field) | biometrics, system auth |
