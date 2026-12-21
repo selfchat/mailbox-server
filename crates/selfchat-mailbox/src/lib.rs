@@ -28,6 +28,7 @@ mod status;
 pub mod sync;
 pub mod vault;
 pub mod wake;
+mod passkey;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -92,6 +93,8 @@ pub enum NodeError {
     NotHeld,
     #[error("That change was signed before the last one. Try again.")]
     Replayed,
+    #[error("This mailbox already keeps recovery words for as many passkeys as it can. Forget one first.")]
+    TooManyPasskeys,
     #[error("{0}")]
     Auth(selfchat_proto::auth::AuthError),
     #[error("This data folder is encrypted with a different storage key. Use the key it was made with.")]
@@ -131,7 +134,7 @@ impl NodeError {
 pub const DEFAULT_LOG_FILTER: &str = "info,iroh=warn,iroh_relay=warn,iroh_quinn=warn,iroh_mainline_address_lookup=off,n0_mainline=off,iroh_mdns_address_lookup=warn,tower_http=warn,sqlx=warn";
 
 /// What this mailbox can do, for `Info` and `/.well-known/selfchat`.
-pub const FEATURES: &[&str] = &["mailbox", "blobs", "backup", "inbox", "status", "backups", "sync", "name", "setup", "backups-kept"];
+pub const FEATURES: &[&str] = &["mailbox", "blobs", "backup", "inbox", "status", "backups", "sync", "name", "setup", "backups-kept", "lockedWords"];
 
 /// Said in addition to [`FEATURES`] when the mailbox can wake phones.
 pub const FEATURE_WAKE: &str = "wake";
@@ -705,7 +708,8 @@ impl Node {
     }
 
     /// The owner replaced their recovery words: `change.old`'s place goes
-    /// to `change.new`. Their devices and mail move with it. Backups and
+    /// to `change.new`. Their devices and mail move with it. Locked copies of
+    /// the old words go, so passkeys saved for them stop working. Backups and
     /// key packages made under the old key are deleted: the backups open
     /// only with the old words, which someone else may have seen, and the
     /// key packages carry the old certificates. The old key is no longer
@@ -730,6 +734,7 @@ impl Node {
             .await?;
         sqlx::query("DELETE FROM key_packages WHERE owner = ?").bind(&old).execute(&mut *tx).await?;
         sqlx::query("DELETE FROM backups WHERE owner = ?").bind(&old).execute(&mut *tx).await?;
+        sqlx::query("DELETE FROM locked_words WHERE owner = ?").bind(&old).execute(&mut *tx).await?;
         sqlx::query("UPDATE devices SET owner = ? WHERE owner = ?").bind(&new).bind(&old).execute(&mut *tx).await?;
         sqlx::query("UPDATE mail SET slot = ? WHERE slot = ?").bind(&new).bind(&old).execute(&mut *tx).await?;
         sqlx::query("UPDATE blobs SET owner = ? WHERE owner = ?").bind(&new).bind(&old).execute(&mut *tx).await?;

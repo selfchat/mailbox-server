@@ -58,6 +58,7 @@ To let anyone with a link use a server, each with their own room, see
 | Messages for friends you hold mail for | Until their devices have them, or the time you chose |
 | Photos, videos and files you sent | Until every recipient's device has them, or 30 days (you can choose longer, or forever) |
 | Your backups | The last three (you can choose 1 to 30) |
+| Recovery words locked with your passkeys, which the server can't open | Until you forget the passkey or replace your words. On a server anyone can join, also until it forgets you for being out of touch |
 
 Everything is encrypted on your devices before it arrives. Your recovery
 words unlock it; the mailbox server never has them.

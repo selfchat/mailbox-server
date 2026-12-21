@@ -27,6 +27,8 @@ pub enum Action {
     FriendGifParts,
     /// Collecting or acknowledging an inbox's mail.
     Inbox,
+    /// Asking for a locked copy of someone's recovery words.
+    LockedWords,
 }
 
 /// Requests per minute each sender may make, by action. Zero turns a
@@ -51,7 +53,7 @@ impl RateLimits {
         match a {
             Action::Deposit => self.deposits_per_minute,
             Action::ClaimKeyPackages => self.claims_per_minute,
-            Action::Pair => self.pair_attempts_per_minute,
+            Action::Pair | Action::LockedWords => self.pair_attempts_per_minute,
             Action::FriendGifs => self.friend_gifs_per_minute,
             // A GIF comes in a handful of parts.
             Action::FriendGifParts => self.friend_gifs_per_minute.saturating_mul(8),
