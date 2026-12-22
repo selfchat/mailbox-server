@@ -137,8 +137,9 @@ jobs:
             openssl pkeyutl -sign -inkey "$key" -rawin -in "$f" -out "$f.sig"
             openssl pkeyutl -verify -pubin -inkey "$RUNNER_TEMP/signing.pub" -rawin -in "$f" -sigfile "$f.sig" >/dev/null
           done
-          # The installer must carry this same key, or nothing would install.
-          grep -q "$(sed -n 2p "$RUNNER_TEMP/signing.pub")" out/install.sh
+          # The installer must check new versions with this same key, or
+          # nothing would install. (Its older key is for old versions only.)
+          grep -A1 '^SIGNING_KEY=' out/install.sh | grep -qF "$(sed -n 2p "$RUNNER_TEMP/signing.pub")"
       - name: Create the release
         env:
           GH_TOKEN: ${{ github.token }}
