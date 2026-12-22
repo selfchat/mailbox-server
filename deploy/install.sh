@@ -19,8 +19,14 @@ PREFIX="/usr/local/bin"
 # checked against it before it's installed, so a changed file on the way
 # or on the download server is refused.
 SIGNING_KEY="-----BEGIN PUBLIC KEY-----
+MCowBQYDK2VwAyEAcPlI8HIgisf5KvMF14EDD37oC/z+T6bUPKpRGxSjvlE=
+-----END PUBLIC KEY-----"
+# Versions up to 0.35.0 were signed with this one. It's trusted for those
+# versions only.
+OLD_SIGNING_KEY="-----BEGIN PUBLIC KEY-----
 MCowBQYDK2VwAyEAoP77+3xpFYlLPzHM5ZSFUQVyqFrHGOCByfo9QSZD8mk=
 -----END PUBLIC KEY-----"
+OLD_KEY_UNTIL="0.35.0"
 
 say() { printf '%s\n' "$*"; }
 fail() { say "selfchat: $*" >&2; exit 1; }
@@ -69,6 +75,15 @@ else
   VERSION="${TAG#v}"
   BASE="https://github.com/$REPO/releases/download/$TAG"
 fi
+
+# A version that isn't plain numbers never gets the old key.
+case "$VERSION" in
+  *[!0-9.]*) ;;
+  *)
+    NEWEST="$(printf '%s\n' "$VERSION" "$OLD_KEY_UNTIL" | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1)"
+    if [ "$NEWEST" = "$OLD_KEY_UNTIL" ]; then SIGNING_KEY="$OLD_SIGNING_KEY"; fi
+    ;;
+esac
 
 say "Downloading selfchat-server $VERSION for $ARCH…"
 TMP="$(mktemp -d)"
